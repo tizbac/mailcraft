@@ -562,4 +562,19 @@ fn a_plain_accounts_fingerprint_stays_as_it_was() {
     let mut mailbox = Mailbox::default();
     mailbox.accounts = s.mailbox.accounts.clone();
     assert_eq!(fingerprint(&mailbox), "fa65b76a7c69e7394019e79dbd447a9643e06c2997465e621359449e7e71aa09");
+/// Work Offline stops the browser approval before it is asked for.
+#[test]
+fn a_linchange_approval_does_not_start_offline() {
+    let mut a = app(&Arc::new(AtomicUsize::new(0)));
+    a.session.prefs.offline = true;
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = called.clone();
+    a.services.linchange_sign_in = Some(Box::new(move |_| {
+        seen.store(true, Ordering::Relaxed);
+        let (_tx, rx) = mpsc::channel();
+        rx
+    }));
+    let why = a.begin_linchange_sign_in("https://mail.example.org".into(), "MailCraft on the laptop".into()).unwrap_err();
+    assert!(why.contains("offline"), "{why}");
+    assert!(!called.load(Ordering::Relaxed), "nothing reached the host");
 }
