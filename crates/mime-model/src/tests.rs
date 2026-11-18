@@ -545,6 +545,8 @@ fn message() -> impl Strategy<Value = Message> {
             uid: 11,
             draft: true,
             draft_plain: true,
+            sign: None,
+            sign_with: None,
             pinned: true,
             snooze: Some(mailcraft_model::Snooze { until: 1_900_000_000, after_id: 5, from: 7, ..Default::default() }),
             warnings_dismissed: vec!["external".into()],
