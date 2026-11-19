@@ -33,11 +33,13 @@ use std::collections::HashMap;
 use mailcraft_model::sync::{
     ChangeOutcome, ClearCopies, DraftDone, DraftUp, EwsMailRequest, EwsMailResult, FlagUp, FolderChange, FolderChangeDone, GraphFolder, MAX_DRAFTS,
     MAX_FOLDER_CHANGES, MAX_MESSAGE_CHANGES, MAX_SENDS, MessageChange, MessageChangeDone, MessageOutcome, SendDone, SendOutcome, SendUp,
-    SyncedAttachment, marker_id, marker_of, merge_categories,
+    SyncedAttachment, UpProgress, marker_id, marker_of, merge_categories,
 };
 use mailcraft_model::{FolderKind, Id, Importance};
 
-use crate::changes::{CreateFolder, DeleteFolder, DeleteItem, DeleteMode, GetItemNow, ItemUpdate, MoveFolder, MoveItem, RenameFolder, UpdateItem};
+use crate::changes::{
+    CreateFolder, DeleteFolder, DeleteItem, DeleteMode, GetItemNow, ItemUpdate, MoveFolder, MoveItem, RenameFolder, UpdateItem, UpdateItems,
+};
 use crate::compose::{AddAttachments, CreateDraft, DraftContent, FindDraft, RemoveAttachments, SendMessage};
 use crate::delete_check::Found;
 use crate::error::ResponseCode;
@@ -50,7 +52,7 @@ const MAX_CLEAR_COPIES: usize = 10;
 
 const LACKS_PROPERTY: [&str; 3] = ["ErrorInvalidPropertyRequest", "ErrorInvalidPropertyForOperation", "ErrorInvalidPropertySet"];
 
-/// Most moves asked in one request.
+
 const MOVE_BATCH: usize = 25;
 
 /// The moves at the head of `changes` that can go up in one request: into one folder that is
@@ -82,6 +84,14 @@ fn plain_deletes<'a>(changes: &[&'a MessageChange]) -> Vec<(&'a MessageChange, &
     out
 }
 
+/// How many changes one `UpdateItem` carries: the service's own most, which is what makes tens of
+/// thousands of marks go up in hundreds of requests instead of thousands.
+const UPDATE_BATCH: usize = crate::changes::MAX_UPDATE_BATCH;
+
+/// How many changes go up between two pieces that say how far they have got: one batch, so that a
+/// long push is seen to move and the window is told of each batch as it is taken on.
+const PROGRESS_EVERY: u32 = UPDATE_BATCH as u32;
+
 fn refused_status(code: &ResponseCode) -> u16 {
     if *code == ResponseCode::AccessDenied { 403 } else { 400 }
 }
@@ -110,8 +120,30 @@ fn plain(code: &ResponseCode) -> String {
     }
 }
 
+/// How many changes from the start of `changes` can go up in one `UpdateItem`: plain marks (read,
+/// a flag, importance) that need nothing read from the server first, up to [`UPDATE_BATCH`]. A
+/// change of categories is not one (the server's list is read first), nor a move nor a copy.
+fn batch_len(changes: &[&MessageChange]) -> usize {
+    changes.iter().take(UPDATE_BATCH).take_while(|change| matches!(**change, MessageChange::Update { categories: None, .. })).count()
+}
+
+/// Hands on the changes gathered so far as a piece, once `done` has come to another
+/// [`PROGRESS_EVERY`] and there are more to send: how far up they are, and what the server took
+/// on. Nothing otherwise, so that an ordinary run is one piece as it always was.
+fn emit_up(request: &EwsMailRequest, piece: &mut EwsMailResult, done: u32, total: u32, emit: &mut dyn FnMut(EwsMailResult)) {
+    if done == 0 || done >= total || !done.is_multiple_of(PROGRESS_EVERY) {
+        return;
+    }
+    let mut now = EwsMailResult { partial: true, ..base(request) };
+    std::mem::swap(&mut now, piece);
+    now.up = Some(UpProgress { done, total });
+    emit(now);
+}
+
 impl<E: HttpExchange> Run<'_, E> {
-    /// Everything of `request` that goes up, emitted as one piece (before it is read from).
+    /// Everything of `request` that goes up, emitted as pieces: one every [`PROGRESS_EVERY`]
+    /// changes while a long push goes on (it says how far up it is), and the last with what is
+    /// left. The answer is how the push ended.
     pub(crate) async fn push(&mut self, request: &EwsMailRequest, emit: &mut dyn FnMut(EwsMailResult)) -> Result<(), Asked> {
         if request.changes.is_empty()
             && request.messages.is_empty()
@@ -122,7 +154,7 @@ impl<E: HttpExchange> Run<'_, E> {
             return Ok(());
         }
         let mut piece = EwsMailResult { partial: true, ..base(request) };
-        let outcome = self.push_into(request, &mut piece).await;
+        let outcome = self.push_into(request, &mut piece, emit).await;
         log::info!(
             "ews up: {} folder changes, {} message changes, {} drafts, {} messages sent of those asked",
             piece.changes.len(),
@@ -134,9 +166,19 @@ impl<E: HttpExchange> Run<'_, E> {
         outcome
     }
 
-    async fn push_into(&mut self, request: &EwsMailRequest, piece: &mut EwsMailResult) -> Result<(), Asked> {
+    async fn push_into(&mut self, request: &EwsMailRequest, piece: &mut EwsMailResult, emit: &mut dyn FnMut(EwsMailResult)) -> Result<(), Asked> {
         // The folders made in this run, by the id they have here.
         let mut made: HashMap<Id, String> = HashMap::new();
+        let total = u32::try_from(
+            request
+                .changes
+                .len()
+                .min(MAX_FOLDER_CHANGES)
+                .saturating_add(request.messages.len().min(MAX_MESSAGE_CHANGES))
+                .saturating_add(request.drafts.len().min(MAX_DRAFTS).saturating_add(request.sends.len().min(MAX_SENDS))),
+        )
+        .unwrap_or(u32::MAX);
+        let mut done = 0u32;
         for change in request.changes.iter().take(MAX_FOLDER_CHANGES) {
             // One of the server's own folders (#779) is never renamed, moved or deleted: it is
             // refused here without asking, and put back as any refusal is.
@@ -147,11 +189,15 @@ impl<E: HttpExchange> Run<'_, E> {
                 self.reread_folders |= matches!(change, FolderChange::Delete { .. });
                 let why = "it is one of the server's own folders, which may not be renamed, moved or deleted".to_owned();
                 piece.changes.push(FolderChangeDone { change: change.clone(), outcome: ChangeOutcome::Refused { why } });
+                done = done.saturating_add(1);
+                emit_up(request, piece, done, total, emit);
                 continue;
             }
             if let Some(outcome) = self.folder_change(change, &mut made).await? {
                 piece.changes.push(FolderChangeDone { change: change.clone(), outcome });
             }
+            done = done.saturating_add(1);
+            emit_up(request, piece, done, total, emit);
         }
         let changes: Vec<&MessageChange> = request.messages.iter().take(MAX_MESSAGE_CHANGES).collect();
         let (mut moves, mut copies, mut deletes, mut updates) = (0usize, 0usize, 0usize, 0usize);
@@ -168,7 +214,39 @@ impl<E: HttpExchange> Run<'_, E> {
             log::info!("ews up: asked {moves} moves, {copies} copies, {deletes} deletes, {updates} updates");
         }
         let mut rest: &[&MessageChange] = &changes;
+
         while let Some((change, after)) = rest.split_first() {
+            // Plain marks (read, a flag, importance) go up a hundred at a time: 30,000 messages
+            // marked read are 300 requests, not 30,000. A server older than Exchange 2013 names an
+            // item only with its change key, so there each goes by itself, as it always did.
+            if !self.needs_change_key && self.client.version().has_preview() {
+                let marks = batch_len(rest);
+                if marks > 1 {
+                    let batch = &rest[..marks];
+                    let answered = match self.update_marks(batch).await {
+                        Ok(answered) => answered,
+                        // (The batch as a whole didn't go: each change is asked by itself, which is
+                        // what knows a change key and a server without flags.)
+                        Err(Asked::Stop(stop)) => return Err(Asked::Stop(stop)),
+                        Err(_) => vec![false; marks],
+                    };
+                    for (change, went) in batch.iter().zip(answered) {
+                        let MessageChange::Update { flag, .. } = *change else { return Err(Asked::Bad) };
+                        let outcome = if went {
+                            Some(MessageOutcome::Done { categories: None, flag: flag.clone(), folder: String::new(), id: String::new() })
+                        } else {
+                            self.message_change(change, &made).await?
+                        };
+                        if let Some(outcome) = outcome {
+                            piece.messages.push(MessageChangeDone { change: (*change).clone(), outcome, there: None });
+                        }
+                        done = done.saturating_add(1);
+                        emit_up(request, piece, done, total, emit);
+                    }
+                    rest = rest.get(marks..).unwrap_or_default();
+                    continue;
+                }
+            }
             // Moves that go to one folder (what Delete does, into Deleted Items) go up together.
             // So do deletes, one request for each run of them.
             let together = plain_moves(rest);
@@ -185,6 +263,8 @@ impl<E: HttpExchange> Run<'_, E> {
                     if let Some(outcome) = outcome {
                         piece.messages.push(MessageChangeDone { change: (*change).clone(), outcome, there: None });
                     }
+                    done = done.saturating_add(1);
+                    emit_up(request, piece, done, total, emit);
                 }
                 rest = rest.get(sent.len()..).unwrap_or_default();
                 continue;
@@ -192,23 +272,29 @@ impl<E: HttpExchange> Run<'_, E> {
             if let Some(outcome) = self.message_change(change, &made).await? {
                 piece.messages.push(MessageChangeDone { change: (*change).clone(), outcome, there: None });
             }
+            done = done.saturating_add(1);
+            emit_up(request, piece, done, total, emit);
             rest = after;
         }
         for draft in request.drafts.iter().take(MAX_DRAFTS) {
-            let (done, ended) = self.draft(draft).await;
-            if !done.id.is_empty() || done.refused.is_some() || done.conflict {
-                piece.drafts.push(done);
+            let (done_draft, ended) = self.draft(draft).await;
+            if !done_draft.id.is_empty() || done_draft.refused.is_some() || done_draft.conflict {
+                piece.drafts.push(done_draft);
             }
+            done = done.saturating_add(1);
+            emit_up(request, piece, done, total, emit);
             ended?;
         }
         for send in request.sends.iter().take(MAX_SENDS) {
-            let (done, ended) = self.send(send).await;
-            if done.draft.is_some() || done.outcome != SendOutcome::Waits || !done.blind_sent.is_empty() {
-                piece.sent.push(done);
+            let (sent, ended) = self.send(send).await;
+            if sent.draft.is_some() || sent.outcome != SendOutcome::Waits || !sent.blind_sent.is_empty() {
+                piece.sent.push(sent);
             }
+            done = done.saturating_add(1);
+            emit_up(request, piece, done, total, emit);
             ended?;
         }
-        // The clear copies a save whose answer was lost may have left of a message sent or kept
+ may have left of a message sent or kept
         // Encrypted (#30 part 7): found in Drafts by the marker and moved to Deleted Items, as for
         // a Microsoft account. One that can't be looked for is looked for next run.
         for marker in request.clear_copies.iter().take(MAX_CLEAR_COPIES) {
@@ -216,6 +302,10 @@ impl<E: HttpExchange> Run<'_, E> {
             piece.cleared.push(looked);
             ended?;
         }
+
+        // The last piece says the changes are all up (a piece of a push that stops early says
+        // how far it got).
+        piece.up = Some(UpProgress { done: done.min(total), total });
         Ok(())
     }
 
@@ -335,7 +425,7 @@ impl<E: HttpExchange> Run<'_, E> {
                 }
                 Ok(Some(ChangeOutcome::Refused { why: why(&code) }))
             }
-            Err(Asked::Bad | Asked::Unreadable) => {
+            Err(Asked::Bad | Asked::Unreadable(_)) => {
                 self.reread_folders |= matches!(change, FolderChange::Delete { .. });
                 Ok(Some(ChangeOutcome::Refused { why: "the server's answer couldn't be used".to_owned() }))
             }
@@ -345,6 +435,35 @@ impl<E: HttpExchange> Run<'_, E> {
     }
 
     // ---- messages ----
+
+    /// Sets the plain marks of `changes` (read, a flag, importance — no categories, which are
+    /// read first) in one `UpdateItem`, up to [`UPDATE_BATCH`] of them. What became of each, in
+    /// order: `true` when the server took it on, or there was nothing to ask (a flag a server
+    /// without one keeps here). One the server refuses is asked again by itself by the caller,
+    /// which is the path that reads a change key and a server without flags.
+    async fn update_marks(&mut self, changes: &[&MessageChange]) -> Result<Vec<bool>, Asked> {
+        let mut items = Vec::with_capacity(changes.len());
+        let mut nothing_to_ask = Vec::with_capacity(changes.len());
+        for change in changes {
+            let MessageChange::Update { id, read, flag, importance, .. } = *change else { return Err(Asked::Bad) };
+            // (A server older than Exchange 2013's has no place for a follow-up flag: the item
+            // goes up without it, as it does one by one.)
+            let flag = flag.clone().filter(|_| !self.flag_lacking);
+            let update = ItemUpdate { read: *read, flag, importance: *importance, ..ItemUpdate::default() };
+            let empty = update.is_empty();
+            nothing_to_ask.push(empty);
+            if !empty {
+                items.push((id.clone(), update));
+            }
+        }
+        if items.is_empty() {
+            return Ok(nothing_to_ask);
+        }
+        let op = UpdateItems::marks(items);
+        let answered = self.ask(&op.element(), &|reply| op.answer(reply)).await?;
+        let mut answers = answered.into_iter();
+        Ok(nothing_to_ask.into_iter().map(|empty| if empty { true } else { answers.next().is_some_and(|saved| saved.is_ok()) }).collect())
+    }
 
     async fn message_change(&mut self, change: &MessageChange, made: &HashMap<Id, String>) -> Result<Option<MessageOutcome>, Asked> {
         let done = |folder: &str, id: &str| MessageOutcome::Done { categories: None, flag: None, folder: folder.to_owned(), id: id.to_owned() };
@@ -882,8 +1001,7 @@ fn is_code_name(code: &ResponseCode, name: &str) -> bool {
 fn settle(error: Asked) -> Result<Option<MessageOutcome>, Asked> {
     match error {
         Asked::Code(ResponseCode::ItemNotFound) => Ok(Some(MessageOutcome::Gone)),
-        Asked::Code(code) => {
-            log::warn!("ews up: the server refused a message change with {code}");
+("ews up: the server refused a message change with {code}");
             Ok(Some(MessageOutcome::Refused { status: refused_status(&code) }))
         }
         Asked::Bad | Asked::Unreadable => {
