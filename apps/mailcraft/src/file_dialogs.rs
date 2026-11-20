@@ -101,8 +101,8 @@ fn filter_list(purpose: &str, macos: bool) -> Vec<Filter> {
         "import" if macos => vec![],
         "import" => vec![
             ALL,
-            ("Mail, calendar and contact files", &["eml", "mbox", "mbx", "ics", "ical", "vcf", "vcard"]),
-            ("Messages", &["eml", "mbox", "mbx"]),
+            ("Mail, calendar and contact files", &["eml", "msg", "mbox", "mbx", "ics", "ical", "vcf", "vcard"]),
+            ("Messages", &["eml", "msg", "mbox", "mbx"]),
             ("Calendars", &["ics", "ical"]),
             ("Contacts", &["vcf", "vcard"]),
         ],
