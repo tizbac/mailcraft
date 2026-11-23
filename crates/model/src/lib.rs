@@ -101,8 +101,9 @@ pub use mailbox::{
     Directory, DownloadInFull, FOLDERS_NOT_DELETED_YET, FOLDERS_STAY_YET, Folder, FolderCounts, FolderKind, FollowUp, FollowUpsSettled,
     GREY_CATEGORY, GoaAccount, GraphSwitch, HOLDS_ONLY, IMPORTED, INTO_ARCHIVE, INTO_OUTBOX, ImapStatus, MAX_CATEGORIES, MAX_FOLDER_DEPTH,
     MAX_FOLDERS, MAX_FOLLOW_UP_AHEAD, MAX_RULES, MAX_SEARCH_FAVORITES, MAX_SEARCH_QUERY, MAX_SHARED, MAX_SNOOZE_AHEAD, MAX_SNOOZE_REFUSALS,
-    MOVED_INTO_OUTBOX, MailIdentity, Mailbox, OAuth, OAuthProvider, ONLY_SERVER_FOLDERS, PALETTE, Pending, PendingFollowUp, Queued, SearchFavorite,
-    Security, Server, ServerFavorites, ServerFolder, Settled, Snooze, categories_read_only_text, category_key, lead_rank, leads, sort_as_listed,
+    MAX_WHOLE_MESSAGE, MOVED_INTO_OUTBOX, MailIdentity, Mailbox, OAuth, OAuthProvider, ONLY_SERVER_FOLDERS, PALETTE, Pending, PendingFollowUp,
+    Queued, SearchFavorite, Security, Server, ServerFavorites, ServerFolder, Settled, Snooze, categories_read_only_text, category_key, lead_rank,
+    leads, sort_as_listed,
 };
 pub use mailcraft_time as time;
 pub use message::{
@@ -214,6 +215,8 @@ mod auto_replies_tests;
 mod calendar_rights_tests;
 #[cfg(test)]
 mod contact_key_tests;
+#[cfg(test)]
+mod download_limit_tests;
 #[cfg(test)]
 mod folder_order_tests;
 #[cfg(test)]
