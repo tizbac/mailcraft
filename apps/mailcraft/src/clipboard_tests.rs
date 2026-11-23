@@ -23,6 +23,31 @@ fn the_html_is_taken_out_of_what_windows_hands_over() {
 }
 
 #[test]
+fn a_spreadsheet_copy_keeps_the_table_its_rows_sit_in() {
+    // Excel's "HTML Format" for a copied range: the `<table>` and its `<colgroup>` are outside
+    // the markers, which hold only the rows. Word puts the element inside them, and nothing is
+    // added then.
+    let excel = "Version:1.0\r\nStartHTML:0000000105\r\nEndHTML:0000002603\r\nStartFragment:0000002174\r\nEndFragment:0000002551\r\n\
+         <html><body><table border=0 cellpadding=0 cellspacing=0 width=138><!--StartFragment-->\
+         <col width=69 span=2><tr><td>Part</td><td>12,30</td></tr><tr><td>Gasket</td><td>4,00</td></tr><!--EndFragment-->\
+         </table></body></html>";
+    let said = fragment(excel);
+    assert!(said.starts_with("<table border=0"), "{said}");
+    assert!(said.ends_with("</table>"), "{said}");
+    assert!(said.contains("<col width=69 span=2><tr><td>Part</td>"), "{said}");
+    assert_eq!(fragment("Version:1.0\r\n<!--StartFragment--><p>Hello</p><!--EndFragment-->"), "<p>Hello</p>");
+    // Rows with no table round them at all stay as they were.
+    assert_eq!(fragment("Version:1.0\r\n<!--StartFragment--><tr><td>a</td></tr><!--EndFragment-->"), "<tr><td>a</td></tr>");
+    // A table closed before the fragment is not the rows' own.
+    assert_eq!(
+        fragment("Version:1.0\r\n<table><tr><td>x</td></tr></table><!--StartFragment--><tr><td>a</td></tr><!--EndFragment-->"),
+        "<tr><td>a</td></tr>"
+    );
+    // In any case the tags are read, and the scan stops at the end of the fragment.
+    assert_eq!(fragment("Version:1.0\r\n<TABLE><tr><td>x</td></TABLE><!--StartFragment--><TD>a</TD><!--EndFragment-->"), "<TD>a</TD>");
+}
+
+#[test]
 fn fallback_html_is_reused_only_for_matching_text_and_cleared_on_mismatch() {
     let cached = FallbackHtml::default();
     cached.remember("A", "<b>A</b>");

@@ -263,12 +263,44 @@ fn fragment(html: &str) -> &str {
     }
     const START: &str = "<!--StartFragment-->";
     const END: &str = "<!--EndFragment-->";
-    if let Some(from) = html.find(START).map(|i| i + START.len())
-        && let Some(to) = html.get(from..).and_then(|rest| rest.find(END)).map(|i| from + i)
-    {
-        return html.get(from..to).unwrap_or_default();
+    let Some(start) = html.find(START) else {
+        return html.find('<').and_then(|i| html.get(i..)).unwrap_or_default();
+    };
+    let from = start + START.len();
+    let Some(to) = html.get(from..).and_then(|rest| rest.find(END)).map(|i| from + i) else {
+        return html.find('<').and_then(|i| html.get(i..)).unwrap_or_default();
+    };
+    let inner = html.get(from..to).unwrap_or_default();
+    // A spreadsheet's Copy is the one case where the fragment is not a whole thing of its own:
+    // Excel writes the `<table>` tag (and its `<colgroup>`) before `<!--StartFragment-->` and
+    // `</table>` after `<!--EndFragment-->`, so the fragment is a run of loose rows. When that is
+    // what it is, the table the rows sit in is taken in with them, so the paste keeps the grid.
+    if !tagged(inner, "table") && (tagged(inner, "tr") || tagged(inner, "td") || tagged(inner, "th")) {
+        // The last `<table>` opened before the fragment and not closed before it is the one the
+        // rows belong to; its `</table>` is the first one after the fragment. Only a short way
+        // back is looked at: a clipboard's HTML is capped, and the tag sits just before the marker.
+        const LOOKING_BACK: usize = 2_048;
+        let from_back = from.saturating_sub(LOOKING_BACK);
+        if let Some(open) =
+            (from_back..from).rev().find(|&i| tag_at(html, i, "table") && !tagged(html.get(i + 6..from).unwrap_or_default(), "/table"))
+        {
+            let close = (to..html.len()).find(|&i| tag_at(html, i, "/table")).map_or(to, |i| i + 8);
+            return html.get(open..close).unwrap_or(inner);
+        }
     }
-    html.find('<').and_then(|i| html.get(i..)).unwrap_or_default()
+    inner
+}
+
+/// Whether `haystack` holds a `<name>` tag, in any case.
+fn tagged(haystack: &str, name: &str) -> bool {
+    (0..haystack.len()).any(|i| tag_at(haystack, i, name))
+}
+
+/// Whether `haystack` has a `<name>` tag starting at `at`, in any case.
+fn tag_at(haystack: &str, at: usize, name: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let name = name.as_bytes();
+    bytes.get(at).is_some_and(|b| *b == b'<') && bytes.get(at + 1..at + 1 + name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
