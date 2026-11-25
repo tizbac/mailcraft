@@ -63,6 +63,7 @@ pub async fn sync_directory<E: HttpExchange>(
         one_at_a_time: crate::run::ONE_AT_A_TIME,
         read_overflow: false,
         store: crate::folder::Store::Primary,
+        bad_answer: None,
     };
     let mut out = mailcraft_model::sync::EwsDirectoryResult {
         account: request.account,
@@ -78,9 +79,17 @@ pub async fn sync_directory<E: HttpExchange>(
         }
         match stop {
             Asked::Stop(why) => stop_line(why, &mut out),
-            Asked::Code(_) | Asked::Bad | Asked::Lost | Asked::Unreadable(_) => {
-                out.errors.push("The server's answer for the calendar, contacts or to-dos couldn't be used".to_owned());
+            // The server's own short code, never its words.
+            Asked::Code(code) => out.errors.push(format!("The server refused the calendar, contacts or to-dos ({code})")),
+            Asked::Unusable(fault) => {
+                out.bad_answer = run.take_bad_answer();
+                out.errors.push(format!("The server's answer for the calendar, contacts or to-dos couldn't be used: {}", fault.words()));
             }
+            Asked::Lost => out.errors.push("The server's answer for the calendar, contacts or to-dos was lost".to_owned()),
+            Asked::Unreadable(_) => {
+                out.errors.push("A change in the server's answer for the calendar, contacts or to-dos couldn't be taken in".to_owned())
+            }
+            Asked::Bad => out.errors.push("The server's answer for the calendar, contacts or to-dos couldn't be used".to_owned()),
             Asked::TooLarge => {
                 out.errors.push("The server's answer for the calendar, contacts or to-dos was larger than MailCraft reads".to_owned());
             }
@@ -139,7 +148,10 @@ impl<E: HttpExchange> Run<'_, E> {
             match self.read_calendars(request, mailbox, out).await {
                 Ok(()) => {}
                 Err(Asked::Stop(stop)) => return Err(Asked::Stop(stop)),
-                Err(_) => out.errors.push("Couldn't read the calendars from the server".to_owned()),
+                Err(_) => {
+                    out.bad_answer = self.take_bad_answer().or(out.bad_answer.take());
+                    out.errors.push("Couldn't read the calendars from the server".to_owned());
+                }
             }
         }
         Ok(())
@@ -685,6 +697,15 @@ impl<E: HttpExchange> Run<'_, E> {
     }
 }
 
+/// A safe phrase for a change whose answer couldn't be used: never any text the server wrote.
+fn answer_why(asked: &Asked) -> String {
+    match asked {
+        Asked::Unusable(fault) => format!("the server's answer couldn't be used: {}", fault.words()),
+        Asked::Lost => "the server's answer was lost".to_owned(),
+        _ => "the server's answer couldn't be used".to_owned(),
+    }
+}
+
 /// What the changes of one run share: the zone, whose the appointments are, the mailbox they are
 /// in, and the version each series had before this run changed it.
 struct Pushing<'a> {
@@ -798,7 +819,11 @@ fn refusal(mut outcome: EventOutcome, asked: Asked) -> EventOutcome {
         Asked::Stop(Stop::Tls) => (EventResult::Failed, "the server couldn't be reached"),
         // (A change whose answer was lost may have been made: it is asked again only after a
         // read, which finds a new event by its mark.)
-        _ => (EventResult::Failed, "the server's answer couldn't be used"),
+        asked => {
+            outcome.result = EventResult::Failed;
+            outcome.error = answer_why(&asked);
+            return outcome;
+        }
     };
     outcome.result = result;
     outcome.error = error.to_owned();

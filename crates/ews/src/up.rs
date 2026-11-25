@@ -425,6 +425,10 @@ impl<E: HttpExchange> Run<'_, E> {
                 }
                 Ok(Some(ChangeOutcome::Refused { why: why(&code) }))
             }
+            Err(Asked::Unusable(fault)) => {
+                self.reread_folders |= matches!(change, FolderChange::Delete { .. });
+                Ok(Some(ChangeOutcome::Refused { why: format!("the server's answer couldn't be used: {}", fault.words()) }))
+            }
             Err(Asked::Bad | Asked::Unreadable(_)) => {
                 self.reread_folders |= matches!(change, FolderChange::Delete { .. });
                 Ok(Some(ChangeOutcome::Refused { why: "the server's answer couldn't be used".to_owned() }))
@@ -1002,10 +1006,11 @@ fn is_code_name(code: &ResponseCode, name: &str) -> bool {
 fn settle(error: Asked) -> Result<Option<MessageOutcome>, Asked> {
     match error {
         Asked::Code(ResponseCode::ItemNotFound) => Ok(Some(MessageOutcome::Gone)),
-("ews up: the server refused a message change with {code}");
+        Asked::Code(code) => {
+            log::warn!("ews up: the server refused a message change with {code}");
             Ok(Some(MessageOutcome::Refused { status: refused_status(&code) }))
         }
-        Asked::Bad | Asked::Unreadable => {
+        Asked::Bad | Asked::Unusable(_) | Asked::Unreadable(_) => {
             log::warn!("ews up: a message change got an answer that could not be read");
             Ok(Some(MessageOutcome::Refused { status: 400 }))
         }
