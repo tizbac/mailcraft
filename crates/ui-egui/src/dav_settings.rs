@@ -498,6 +498,61 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
             }
             None => {}
         }
+        if app.services.dav_find.is_some() {
+            ui.horizontal(|ui| {
+                let tip = if d.find_password(app).is_none() { tl!("Give the password first.") } else { tl!("Look for the servers now.") };
+                find = ui.add_enabled(can_find, egui::Button::new(tl!("Find"))).on_hover_text(tip).clicked();
+                if d.finding.is_some() {
+                    ui.spinner();
+                    ui.label(tl!("Searching…"));
+                }
+            });
+            hint(
+                ui,
+                t,
+                tl!(
+                    "Find asks the typed addresses, or else public name servers and the usual places for your address's domain. The password goes only to a server of yours that asks for it, or one you agree to."
+                ),
+            );
+        }
+        if let Some((host, why)) = d.finding.as_ref().and_then(|f| f.question.clone()) {
+            ui.label(crate::i18n::fmt(crate::dav_find::question(why), &[("host", &crate::forms::kit::shown(&host, 80))]));
+            ui.horizontal(|ui| {
+                if ui.button(tl!("Send It There")).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(tl!("Don't Send")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        }
+        match &d.found {
+            Some(Ok(found)) => {
+                let line = crate::i18n::fmt(
+                    tl!("Found {calendars} and {books}. Save keeps them."),
+                    &[
+                        ("calendars", &tln!(found.calendars, "{n} calendar", "{n} calendars")),
+                        ("books", &tln!(found.address_books, "{n} address book", "{n} address books")),
+                    ],
+                );
+                hint(ui, t, &line);
+                if found.passed_over > 0 {
+                    hint(
+                        ui,
+                        t,
+                        &tln!(
+                            found.passed_over,
+                            "{n} other item isn't read (a task list, a plain file)",
+                            "{n} other items aren't read (task lists, plain files)"
+                        ),
+                    );
+                }
+            }
+            Some(Err(failure)) => {
+                ui.label(egui::RichText::new(crate::dav_find::said(*failure)).color(t.red));
+            }
+            None => {}
+        }
         if let Some(line) = status(app, &account) {
             hint(ui, t, &line);
         }
