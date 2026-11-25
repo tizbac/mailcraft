@@ -18089,6 +18089,11 @@ msgstr "Social"
 msgid "Some characters in this message couldn't be read: the sender's program didn't say properly how they were written."
 msgstr "Algunos caracteres de este mensaje no se pudieron leer: el programa del remitente no indicó correctamente cómo estaban escritos."
 
+#. what a command says
+#: crates/engine/src/cmd/ews_mail.rs
+msgid "Some folders couldn't be read from the server"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/data_removal.rs
 #, fuzzy
