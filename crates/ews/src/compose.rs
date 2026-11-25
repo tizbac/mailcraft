@@ -387,10 +387,10 @@ impl std::fmt::Debug for SendMessage {
 
 impl SendMessage {
     /// Writes `message` as it goes, filing its copy in the folder at `sent_folder` when that is
-    /// not empty (the owner's choice for the address it is from), else in Sent Items. Not a
-    /// message that can go (no recipient, an address that isn't one, too large) is said so, and
-    /// nothing is sent.
-    pub fn new(message: &Message, sent_folder: &str) -> Result<Self, Unsendable> {
+    /// not empty (the owner's choice for the address it is from), else in Sent Items — unless the
+    /// owner turned the copy off. Not a message that can go (no recipient, an address that isn't
+    /// one, too large) is said so, and nothing is sent.
+    pub fn new(message: &Message, sent_folder: &str, sent_no_copy: bool) -> Result<Self, Unsendable> {
         if mailcraft_mime_model::signature_missing(message) {
             return Err(Unsendable::NotSigned);
         }
@@ -399,7 +399,7 @@ impl SendMessage {
         }
         // (An Encrypted message whose Bcc recipients are each given a message of their own goes
         // to the others alone, see [`SendMessage::blind`].)
-        Self::build(&message.for_main(), true, sent_folder)
+        Self::build(&message.for_main(), true, sent_folder, sent_no_copy)
     }
 
     /// The message each Bcc recipient of an Encrypted message is sent of their own (#30 part 7),
@@ -417,7 +417,7 @@ impl SendMessage {
     /// the one filed in Sent Items. A message to Bcc recipients alone has no message but theirs, and
     /// the last of theirs is the one filed. Nothing at all when every one of them has had theirs
     /// already and there is no more. Whatever can't go is found before any goes.
-    pub fn plan(message: &Message, sent_folder: &str) -> Result<Vec<(Option<String>, Self)>, Unsendable> {
+    pub fn plan(message: &Message, sent_folder: &str, sent_no_copy: bool) -> Result<Vec<(Option<String>, Self)>, Unsendable> {
         if mailcraft_mime_model::signature_missing(message) {
             return Err(Unsendable::NotSigned);
         }
@@ -429,10 +429,10 @@ impl SendMessage {
             if mailcraft_mime_model::body_not_encrypted(&copy) {
                 return Err(Unsendable::NotEncrypted);
             }
-            ops.push((Some(address), Self::build(&copy, false, sent_folder)?));
+            ops.push((Some(address), Self::build(&copy, false, sent_folder, sent_no_copy)?));
         }
         if message.has_main_recipients() {
-            ops.push((None, Self::build(&message.for_main(), true, sent_folder)?));
+            ops.push((None, Self::build(&message.for_main(), true, sent_folder, sent_no_copy)?));
         } else if let Some((_, last)) = ops.last_mut() {
             last.save_copy = true;
         } else if message.blind_sent.is_empty() {
@@ -441,7 +441,7 @@ impl SendMessage {
         Ok(ops)
     }
 
-    fn build(message: &Message, save_copy: bool, sent_folder: &str) -> Result<Self, Unsendable> {
+    fn build(message: &Message, save_copy: bool, sent_folder: &str, sent_no_copy: bool) -> Result<Self, Unsendable> {
         let mut anyone = false;
         for address in message.recipients() {
             let email = address.email.trim();
@@ -465,12 +465,13 @@ impl SendMessage {
         if mime.len() > MAX_MIME {
             return Err(Unsendable::TooLarge);
         }
-        Ok(Self { mime, save_copy, sent_folder: sent_folder.trim().to_owned() })
+        Ok(Self { mime, save_copy: save_copy && !sent_no_copy, sent_folder: sent_folder.trim().to_owned() })
     }
 
     /// The operation: `SavedItemFolderId` (for the message itself) and `Items` with the MIME content.
     pub fn element(&self) -> Element {
         let message = Element::new("t:Message").child(Element::new("t:MimeContent").attr("CharacterSet", "UTF-8").text(&base64(&self.mime)));
+
         let items = Element::new("m:Items").child(message);
         if self.save_copy {
             Element::new("m:CreateItem")

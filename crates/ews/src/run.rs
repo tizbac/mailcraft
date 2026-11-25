@@ -252,6 +252,8 @@ pub(crate) struct Run<'a, E: HttpExchange> {
     /// Which store the run reads and writes the folders of (#1818): where its folder list is read
     /// from and where a folder made at the top goes.
     pub(crate) store: Store,
+    /// No copy of what is sent is to be filed in Sent Items (`SendOnly`).
+    pub(crate) sent_no_copy: bool,
     /// The answer that couldn't be used, when one couldn't (the client keeps its body): handed
     /// to the result, and written by the host to the owner's data folder.
     pub(crate) bad_answer: Option<BadAnswer>,
@@ -273,6 +275,7 @@ impl<'a, E: HttpExchange> Run<'a, E> {
             recipients_unsaid: false,
             one_at_a_time: crate::run::ONE_AT_A_TIME,
             store: Store::Primary,
+            sent_no_copy: false,
             bad_answer: None,
         }
     }
@@ -703,6 +706,7 @@ pub(crate) async fn sync_store<E: HttpExchange>(
 ) {
     let mut run = Run::new(client, exchange, cancel, wait);
     run.store = store;
+    run.sent_no_copy = request.sent_no_copy;
     let mut out = Outcome::default();
     if let Err(stop) = run.all(request, &mut out, emit).await {
         match stop {

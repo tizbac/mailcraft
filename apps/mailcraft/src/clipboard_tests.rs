@@ -23,6 +23,18 @@ fn the_html_is_taken_out_of_what_windows_hands_over() {
 }
 
 #[test]
+fn a_spreadsheet_fragment_without_its_table_is_put_back_in_one() {
+    // What `arboard` hands over on Windows: it follows the offsets, so the markers and the
+    // `<table>`/`<colgroup>` Excel wrote outside them are gone, leaving loose rows.
+    let rows = "<col width=69><tr><td>a</td></tr><tr><td>b</td></tr>";
+    assert_eq!(fragment(rows), format!("<table>{rows}</table>"));
+    assert_eq!(fragment("<tr><td>a</td></tr>"), "<table><tr><td>a</td></tr></table>");
+    // A fragment that is already a table, or no table at all, is left as it is.
+    assert_eq!(fragment("<table><tr><td>a</td></tr></table>"), "<table><tr><td>a</td></tr></table>");
+    assert_eq!(fragment("<b>x</b>"), "<b>x</b>");
+}
+
+#[test]
 fn a_spreadsheet_copy_keeps_the_table_its_rows_sit_in() {
     // Excel's "HTML Format" for a copied range: the `<table>` and its `<colgroup>` are outside
     // the markers, which hold only the rows. Word puts the element inside them, and nothing is

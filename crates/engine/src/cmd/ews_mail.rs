@@ -174,6 +174,7 @@ fn base(s: &Session, account: Id) -> Result<EwsMailRequest, CmdError> {
         username: server.username.clone(),
         trusted: server.trusted.clone(),
         archive: a.is_archive(),
+        sent_no_copy: !s.prefs.sent_copy,
         ..Default::default()
     })
 }

@@ -63,6 +63,7 @@ pub async fn sync_directory<E: HttpExchange>(
         one_at_a_time: crate::run::ONE_AT_A_TIME,
         read_overflow: false,
         store: crate::folder::Store::Primary,
+        sent_no_copy: false,
         bad_answer: None,
     };
     let mut out = mailcraft_model::sync::EwsDirectoryResult {

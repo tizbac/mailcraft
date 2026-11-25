@@ -296,6 +296,10 @@ pub struct EwsMailRequest {
     /// system's ([`crate::EwsServer::trusted`]); empty when none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trusted: String,
+    /// No copy of what is sent is to be filed in Sent Items (`file.options` `sentCopy`, off): the
+    /// message goes with `SendOnly`, and the server keeps none.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sent_no_copy: bool,
     /// Read the server's folder hierarchy in this run (`SyncFolderHierarchy` from `hierarchy`): the
     /// first run, a run that reads every folder, and the run after one that brought no folders.
     #[serde(skip_serializing_if = "is_false")]
