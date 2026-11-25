@@ -8,6 +8,11 @@ yet). This page says what has been seen
 working on servers other than Microsoft's, one at a time, and what has not. Everything here was
 tried with made-up mail on a server running on the same computer; no real mailbox was used.
 
+What is sent from an address is filed in that account's own Sent Items, or in the folder File ›
+Options › Sent Items names for the address; the copy is kept read, or unread when the owner asks
+for that. Where a server files its own copy (Microsoft Graph, JMAP), it is set read or unread here
+when the copy comes down, and the change goes up with the next run.
+
 What is changed here goes up before the mail is read: plain marks a hundred to a request (a mark
 put on a large selection is not a request for each message), and Send/Receive Progress says how
 many of them the server has taken on. A change a folder's page holds that can't be taken in leaves

@@ -374,6 +374,9 @@ pub struct SendMessage {
     /// The server files the copy in Sent Items: the message itself. Not the message of a Bcc
     /// recipient (#30 part 7), which is only sent.
     save_copy: bool,
+    /// The folder of the account that keeps the copy, by server id (`file.options`
+    /// `sentFolders`): empty for the account's own Sent Items.
+    sent_folder: String,
 }
 
 impl std::fmt::Debug for SendMessage {
@@ -383,9 +386,11 @@ impl std::fmt::Debug for SendMessage {
 }
 
 impl SendMessage {
-    /// Writes `message` as it goes. Not a message that can go (no recipient, an address that isn't
-    /// one, too large) is said so, and nothing is sent.
-    pub fn new(message: &Message) -> Result<Self, Unsendable> {
+    /// Writes `message` as it goes, filing its copy in the folder at `sent_folder` when that is
+    /// not empty (the owner's choice for the address it is from), else in Sent Items. Not a
+    /// message that can go (no recipient, an address that isn't one, too large) is said so, and
+    /// nothing is sent.
+    pub fn new(message: &Message, sent_folder: &str) -> Result<Self, Unsendable> {
         if mailcraft_mime_model::signature_missing(message) {
             return Err(Unsendable::NotSigned);
         }
@@ -394,16 +399,16 @@ impl SendMessage {
         }
         // (An Encrypted message whose Bcc recipients are each given a message of their own goes
         // to the others alone, see [`SendMessage::blind`].)
-        Self::build(&message.for_main(), true)
+        Self::build(&message.for_main(), true, sent_folder)
     }
 
     /// The message each Bcc recipient of an Encrypted message is sent of their own (#30 part 7),
     /// to them alone and not filed in Sent Items: they go before the message itself.
-    pub fn blind(message: &Message) -> Result<Vec<Self>, Unsendable> {
+    pub fn blind(message: &Message, sent_folder: &str) -> Result<Vec<Self>, Unsendable> {
         message
             .blind_messages(true)
             .into_iter()
-            .map(|(_, copy)| if mailcraft_mime_model::body_not_encrypted(&copy) { Err(Unsendable::NotEncrypted) } else { Self::build(&copy, false) })
+            .map(|(_, copy)| if mailcraft_mime_model::body_not_encrypted(&copy) { Err(Unsendable::NotEncrypted) } else { Self::build(&copy, false, sent_folder) })
             .collect()
     }
 
@@ -412,7 +417,7 @@ impl SendMessage {
     /// the one filed in Sent Items. A message to Bcc recipients alone has no message but theirs, and
     /// the last of theirs is the one filed. Nothing at all when every one of them has had theirs
     /// already and there is no more. Whatever can't go is found before any goes.
-    pub fn plan(message: &Message) -> Result<Vec<(Option<String>, Self)>, Unsendable> {
+    pub fn plan(message: &Message, sent_folder: &str) -> Result<Vec<(Option<String>, Self)>, Unsendable> {
         if mailcraft_mime_model::signature_missing(message) {
             return Err(Unsendable::NotSigned);
         }
@@ -424,10 +429,10 @@ impl SendMessage {
             if mailcraft_mime_model::body_not_encrypted(&copy) {
                 return Err(Unsendable::NotEncrypted);
             }
-            ops.push((Some(address), Self::build(&copy, false)?));
+            ops.push((Some(address), Self::build(&copy, false, sent_folder)?));
         }
         if message.has_main_recipients() {
-            ops.push((None, Self::build(&message.for_main(), true)?));
+            ops.push((None, Self::build(&message.for_main(), true, sent_folder)?));
         } else if let Some((_, last)) = ops.last_mut() {
             last.save_copy = true;
         } else if message.blind_sent.is_empty() {
@@ -436,7 +441,7 @@ impl SendMessage {
         Ok(ops)
     }
 
-    fn build(message: &Message, save_copy: bool) -> Result<Self, Unsendable> {
+    fn build(message: &Message, save_copy: bool, sent_folder: &str) -> Result<Self, Unsendable> {
         let mut anyone = false;
         for address in message.recipients() {
             let email = address.email.trim();
@@ -460,7 +465,7 @@ impl SendMessage {
         if mime.len() > MAX_MIME {
             return Err(Unsendable::TooLarge);
         }
-        Ok(Self { mime, save_copy })
+        Ok(Self { mime, save_copy, sent_folder: sent_folder.trim().to_owned() })
     }
 
     /// The operation: `SavedItemFolderId` (for the message itself) and `Items` with the MIME content.
@@ -470,7 +475,8 @@ impl SendMessage {
         if self.save_copy {
             Element::new("m:CreateItem")
                 .attr("MessageDisposition", "SendAndSaveCopy")
-                .child(folder_ref("m:SavedItemFolderId", "sentitems", None))
+                // The folder the owner chose for this address, or the account's own Sent Items.
+                .child(folder_ref("m:SavedItemFolderId", "sentitems", Some(self.sent_folder.as_str()).filter(|id| !id.is_empty())))
                 .child(items)
         } else {
             Element::new("m:CreateItem").attr("MessageDisposition", "SendOnly").child(items)

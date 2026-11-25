@@ -1272,7 +1272,17 @@ pub fn sync_request(s: &Session, account: Id) -> Result<SyncRequest, CmdError> {
         .map(|m| super::signing::decided(&s.mailbox, m, s.now()))
         .collect();
     let gmail_moves = gmail_moves(s, account);
-    Ok(SyncRequest { account: a.clone(), folders, outbox, max_per_folder: s.prefs.sync_limit, ops, places, gmail_moves, ..Default::default() })
+    Ok(SyncRequest {
+        account: a.clone(),
+        folders,
+        outbox,
+        max_per_folder: s.prefs.sync_limit,
+        sent_unread: s.prefs.sent_unread,
+        ops,
+        places,
+        gmail_moves,
+        ..Default::default()
+    })
 }
 
 /// The moves between Gmail's categories made in `account` that Gmail hasn't heard of (#911), for
@@ -1840,8 +1850,9 @@ fn take_in_news(s: &mut Session, account: Id, result: &mut SyncResult) -> (Count
     let clock = s.rule_clock();
     // What the account had before the run's new mail, as an earlier piece of it found it.
     let had = s.run_had.remove(&account);
+    let sent_unread = s.prefs.sent_unread;
     let mb = &mut s.mailbox;
-    let sent = file_sent(mb, account, result, clock.now, s.interface_language);
+    let sent = file_sent(mb, account, result, sent_unread, clock.now, s.interface_language);
     // Handed to the outgoing server, and the answer lost: it may have gone (AU3-26). (The run
     // said already that it couldn't send it.)
     let mut said = Vec::new();
@@ -1967,7 +1978,7 @@ impl OnServer {
 /// each): a message of the account's that is in Sent Items and not on the server yet is marked
 /// all the same. One whose copy didn't get to the server after all (`unfiled`) is no longer
 /// expected there. Returns how many were sent.
-pub(super) fn file_sent(mb: &mut Mailbox, account: Id, result: &SyncResult, now: i64, lang: mailcraft_i18n::Lang) -> usize {
+pub(super) fn file_sent(mb: &mut Mailbox, account: Id, result: &SyncResult, sent_unread: bool, now: i64, lang: mailcraft_i18n::Lang) -> usize {
     let (Some(outbox), Some(sent_items)) = (mb.folder_of_kind(account, FolderKind::Outbox), mb.folder_of_kind(account, FolderKind::Sent)) else {
         return 0;
     };
@@ -2013,6 +2024,9 @@ pub(super) fn file_sent(mb: &mut Mailbox, account: Id, result: &SyncResult, now:
                     // on #1116.)
                     m.kept = None;
                 }
+                // (The copy of what went out is read, unless the owner wants it unread in the
+                // Sent Items folder named for the address it went from.)
+                m.read = !sent_unread;
             }
             // Sent, it is no draft any more, however it got into the Outbox: a draft moved in
             // and let go with Send Again was one still (#1748), and the server's copy isn't one.

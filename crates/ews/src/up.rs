@@ -891,7 +891,7 @@ impl<E: HttpExchange> Run<'_, E> {
         };
         // (An Encrypted message's Bcc recipients are each sent a message of their own first, to them
         // alone, #30 part 7; whatever can't go is found before any goes.)
-        let ops = match SendMessage::plan(message) {
+        let ops = match SendMessage::plan(message, &send.sent_folder) {
             Ok(ops) => ops,
             Err(e) => {
                 done.outcome = SendOutcome::Held { lost: false, why: e.to_string() };
