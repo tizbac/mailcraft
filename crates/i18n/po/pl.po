@@ -14093,6 +14093,11 @@ msgstr "Wklej obraz"
 msgid "Paste Text Only"
 msgstr "Wklej tylko tekst"
 
+#. command label
+#: crates/engine/src/cmd/format.rs
+msgid "Paste in Cell"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/signatures.rs
 #, fuzzy

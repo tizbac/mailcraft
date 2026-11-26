@@ -14040,6 +14040,11 @@ msgstr "粘贴图片"
 msgid "Paste Text Only"
 msgstr "仅粘贴文本"
 
+#. command label
+#: crates/engine/src/cmd/format.rs
+msgid "Paste in Cell"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/signatures.rs
 #, fuzzy
