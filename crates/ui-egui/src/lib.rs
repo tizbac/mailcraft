@@ -1946,6 +1946,9 @@ pub struct MailApp {
     signature_note: Option<signatures::Note>,
     pub(crate) signature_file_preview: Option<(String, String, Result<mailcraft_model::Signature, String>)>,
     pub(crate) signature_file_history: signature_files::History,
+    /// A paste into a signature whose pictures are still being downloaded from the web: the HTML,
+    /// the selection and a channel for each address, taken up when they arrive.
+    pub(crate) signature_paste: Option<compose::editor::PendingSignaturePaste>,
     /// File › Signatures › Rename: the name being typed for a signature, until it is kept.
     signature_rename: Option<signatures::Rename>,
     /// The last input the window was given, by kind only (never what was typed), for
@@ -2411,6 +2414,7 @@ impl MailApp {
             signature_note: None,
             signature_file_preview: None,
             signature_file_history: Default::default(),
+            signature_paste: None,
             signature_rename: None,
             input_trail: std::collections::VecDeque::new(),
             reveal_selection: false,

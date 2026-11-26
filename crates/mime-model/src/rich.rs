@@ -396,7 +396,8 @@ pub fn from_html_for_compose(html: &str) -> RichText {
 /// An `<img src="cid:…">` of an HTML draft this program wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImgRef {
-    /// The Content-ID, without `cid:`.
+    /// The Content-ID, without `cid:`; or, for [`from_html_with_pictures_any`], the address as
+    /// the HTML gave it.
     pub cid: String,
     /// The `width` it was written with.
     pub width: Option<u16>,

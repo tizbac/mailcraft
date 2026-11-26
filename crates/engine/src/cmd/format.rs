@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .when_writing(needs_doc),
         CommandSpec::new("edit.paste", "Paste", "Message › Clipboard", paste)
             .pure()
-            .params(r#"{"html"?: string, "spreadsheet"?: string (Excel's "XML Spreadsheet" clipboard data, made into a table), "text"?: string} — over the selection; supported HTML formatting includes bold, italic, underline, font, size, colours, links, lists and a paragraph's indent and alignment. The HTML composer keeps bounded tables as selectable objects. Tables flatten to text in plain-text messages and signatures. A plain-text message takes `text` when it comes to something, and the HTML's text otherwise. HTML that comes to no text gives way to `text`; text alone that is a spreadsheet's Copy (two or more rows of lines with the same number of tab-separated cells) becomes a table in an HTML message. Nothing to paste changes nothing. Web and email addresses in pasted text, or in unlinked pasted HTML, become links in HTML messages and signatures"#)
+            .params(r#"{"html"?: string, "spreadsheet"?: string (Excel's "XML Spreadsheet" clipboard data, made into a table), "text"?: string, "pictures"?: [{"url": string, "data": base64, "file"?: string, "alt"?: string}] (a signature: the pictures of its pasted HTML, downloaded beforehand, each put where its `url` stands in the HTML)} — over the selection; supported HTML formatting includes bold, italic, underline, font, size, colours, links, lists and a paragraph's indent and alignment. The HTML composer and a signature keep bounded tables as selectable objects. Tables flatten to text in plain-text messages. A plain-text message takes `text` when it comes to something, and the HTML's text otherwise. HTML that comes to no text gives way to `text`; text alone that is a spreadsheet's Copy (two or more rows of lines with the same number of tab-separated cells) becomes a table in an HTML message. Nothing to paste changes nothing. Web and email addresses in pasted text, or in unlinked pasted HTML, become links in HTML messages and signatures"#)
             .when_writing(needs_doc),
         CommandSpec::new("table.cellEdit", "Edit Cell", "Insert › Tables", cell_edit)
             .pure()
@@ -668,7 +668,7 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
             } else if !plain && s.signature_edit.is_none() {
                 mailcraft_mime_model::rich::from_html_for_compose(html)
             } else {
-                mailcraft_mime_model::rich::from_html(&html)
+                mailcraft_mime_model::rich::from_html_with_pictures_any(&html, &mut |img| by_url.get(&img.cid).copied())
             };
             Some(if plain { RichText::from_plain(&rich.text()) } else { rich }).filter(|rich| !rich.is_empty())
         }
