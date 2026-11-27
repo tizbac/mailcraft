@@ -553,7 +553,7 @@ impl<E: HttpExchange> Run<'_, E> {
                 }
                 let element =
                     directory::update_event(&op.fields, &target, &key, op.send, zone).ok_or(Asked::Code(ResponseCode::ChangeKeyRequired))?;
-                let read = |reply: &crate::reply::Reply| directory::saved(reply, "UpdateItem");
+                let read = |reply: &crate::reply::Reply| directory::updated(reply);
                 if writes { self.ask_once(&element, &read).await? } else { self.ask(&element, &read).await? }
             }
             EventChangeKind::Create => self.create(op, zone, pushing).await?,
@@ -617,7 +617,7 @@ impl<E: HttpExchange> Run<'_, E> {
             // versions do) then keeps the organizer, and the appointment is not left without one.
             Ok((id, key)) if !id.is_empty() => {
                 let Some(change) = directory::sender_change(&id, &key, sender) else { return Ok((id, key)) };
-                match self.ask_once(&change, &|reply| directory::saved(reply, "UpdateItem")).await {
+                match self.ask_once(&change, &|reply| directory::updated(reply)).await {
                     Ok((_, newer)) if !newer.is_empty() => Ok((id, newer)),
                     _ => Ok((id, key)),
                 }
@@ -696,6 +696,16 @@ impl<E: HttpExchange> Run<'_, E> {
             None => Err(Asked::Bad),
         }
     }
+}
+
+/// Whether the server refused a change because its own copy changed since the version the change
+/// was made on: never put over it, and the owner is asked which copy to keep (`sync.davConflicts`).
+fn is_conflict(code: &ResponseCode) -> bool {
+    matches!(code, ResponseCode::Other(name)
+        if name == "ErrorIrresolvableConflict"
+            || name == "ErrorChangeKeyMismatch"
+            || name == "ErrorInvalidChangeKey"
+            || name == "ErrorItemNotSaved")
 }
 
 /// A safe phrase for a change whose answer couldn't be used: never any text the server wrote.

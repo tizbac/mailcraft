@@ -885,7 +885,10 @@ pub fn sender_change(id: &str, change_key: &str, sender: &Address) -> Option<Ele
     let id = Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key.trim());
     Some(
         Element::new("m:UpdateItem")
-            .attr("ConflictResolution", "NeverOverwrite")
+            // (Only while the server still has the version the change was made on; without a key
+            // — a creation, or the owner's own choice over the server's copy — whatever version
+            // is there.)
+            .attr("ConflictResolution", if change_key.trim().is_empty() { "AlwaysOverwrite" } else { "NeverOverwrite" })
             .attr("SendMeetingInvitationsOrCancellations", "SendToNone")
             .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(id).child(updates))),
     )
@@ -1099,7 +1102,10 @@ pub fn update_event(fields: &mailcraft_model::remote::EventFields, id: &str, cha
     let item_id = Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key.trim());
     Some(
         Element::new("m:UpdateItem")
-            .attr("ConflictResolution", "NeverOverwrite")
+            // (Only while the server still has the version the change was made on; without a key
+            // — a creation, or the owner's own choice over the server's copy — whatever version
+            // is there.)
+            .attr("ConflictResolution", if change_key.trim().is_empty() { "AlwaysOverwrite" } else { "NeverOverwrite" })
             .attr("SendMeetingInvitationsOrCancellations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" })
             .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(item_id).child(updates))),
     )
@@ -1127,6 +1133,14 @@ pub fn saved(reply: &Reply, operation: &str) -> Result<(String, String), Error> 
     let items = node.child_in(MESSAGES, "Items").ok_or(Error::Unexpected)?;
     let item = items.children.iter().find(|c| *c.namespace == *TYPES).ok_or(Error::Unexpected)?;
     item_id(item).ok_or(Error::Unexpected)
+}
+
+/// Whether an `UpdateItem` answer says it was done ([`saved`] needs an item in it, which an update
+/// the server gave nothing back for has not). A conflict or a refusal is the error it names.
+pub fn updated(reply: &Reply) -> Result<(), Error> {
+    let messages = reply.messages("UpdateItem")?;
+    let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
+    message.ok().map(|_| ())
 }
 
 /// Check the single response to a write that need not return an item.

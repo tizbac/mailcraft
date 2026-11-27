@@ -585,6 +585,10 @@ pub struct EventChange {
     /// that would make the server write to anybody is not sent without it.
     #[serde(skip_serializing_if = "is_false")]
     pub send: bool,
+    /// The owner chose this copy over the server's, which changed since (`sync.davResolve`): the
+    /// change is sent over the server's whatever version it has. Only ever set by that answer.
+    #[serde(skip_serializing_if = "is_false")]
+    pub force: bool,
     /// What the owner wrote to go along with a cancellation or an answer.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub comment: String,
@@ -845,7 +849,8 @@ pub struct EventOp {
     pub remote: String,
     /// The server's mark of the version of the event the change was made to
     /// ([`Origin::change_key`]), for a change, a deletion or an answer: a server that keeps one
-    /// (Exchange Web Services) takes the change only while it still has that version.
+    /// (Exchange Web Services) takes the change only while it still has that version. Empty for
+    /// a creation, or when the owner chose this copy over the server's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub change_key: String,
     /// The mark a new event is made with ([`EventChange::token`]).
