@@ -838,3 +838,14 @@ fn nothing_is_searched_in_a_mailbox_whose_servers_are_unconfirmed() {
     a.unconfirmed = false;
     assert!(d.find(&a));
 }
+
+#[test]
+fn the_file_info_tile_opens_the_window_to_add_an_account() {
+    let (mut a, _) = app();
+    let answer = a.execute("ui.dialog", json!({"name": "davSettings", "add": true})).expect("the dialog opens");
+    assert_eq!(answer["dialog"], json!("davSettings"));
+    match a.dialog.take() {
+        Some(crate::dialogs::Dialog::DavSettings(d)) => assert!(d.adding, "the window that adds one"),
+        _ => panic!("no add window"),
+    }
+}
