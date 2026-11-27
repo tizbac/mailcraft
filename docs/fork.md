@@ -88,8 +88,9 @@ screen changed), and a signed APK into `dist/release/` as [android.md](android.m
 - **Address books on a calendar server are read on the phone only, and nothing is sent up**: the
   desktop does not read CardDAV books yet, and contacts made or changed on either platform are not
   written back to a CardDAV server. Calendars are both ways; contacts are the next part of #209.
-- Repeating appointments (series) cannot be made or changed on a calendar server yet (upstream's D6
-  first part: single appointments).
+- One day of a series on a calendar server cannot be changed from here: the whole series can
+  (made, changed, deleted), and that one day has to be changed on the server. A series' rule is
+  kept as it came, so how it repeats is changed on the server too.
 
 ## Revision history
 
