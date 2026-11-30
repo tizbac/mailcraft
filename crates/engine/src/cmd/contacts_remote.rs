@@ -239,6 +239,12 @@ pub(crate) fn after_undo(mailbox: &mut Mailbox, now: &Mailbox, touched: &crate::
                 (c.origin, c.folder, c.moved_from) = (cur.origin.clone(), cur.folder, cur.moved_from);
             }
         }
+        // A contact of an address book is noted in `book_contact_changes`, which an undo puts
+        // back with the rest of the mailbox; its origin names the server's card, not a folder's,
+        // and nothing here may take it for one kept on this computer.
+        if now.contact(*id).is_some_and(|c| !c.book_id.is_empty()) || mailbox.contact(*id).is_some_and(|c| !c.book_id.is_empty()) {
+            continue;
+        }
         // In a folder that may only be read now, with nothing waiting for it (which would be
         // held, as any change there is): its server can't be told, so it stays as it is now.
         let shut = |m: &Mailbox| m.contact(*id).is_some_and(|c| read_only(m, c));

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! People › Merge Duplicates (#506).
 
-use mailcraft_model::{Contact, Id, Labeled, Origin, PostalAddress};
+use mailcraft_model::contact_sync::{ContactChangeKind, ContactField, ContactFolder};
+use mailcraft_model::remote::ContactChangeKind as BookChangeKind;
+use mailcraft_model::{Contact, ContactBook, Id, Labeled, Origin, PostalAddress, Rights};
 use serde_json::{Value, json};
 
 use super::{MAX_MERGE, email_key, find, phone_key};
@@ -162,6 +164,18 @@ fn refuses_what_it_cant_do_and_changes_nothing() {
     assert_eq!(s.mailbox.contacts, before);
 }
 
+/// An account and one of its contacts folders, writable or only to be read.
+fn server_folder(s: &mut Session, writable: bool) -> (u64, Id) {
+    let account = s.run("account.add", &json!({"email": "owner@example.org", "kind": "microsoft"})).unwrap()["id"].as_u64().unwrap();
+    let folder = s.mailbox.add_contact_folder(ContactFolder { writable, ..ContactFolder::main(account) }).unwrap();
+    (account, folder)
+}
+
+/// A contact of `folder` that its server has as `remote`.
+fn in_folder(account: u64, folder: Id, remote: &str, c: Contact) -> Contact {
+    Contact { folder, origin: Origin { account, id: remote.into(), ..Default::default() }, ..c }
+}
+
 #[test]
 fn merging_preserves_agent_mark_until_the_owner_edits() {
     for keep_agent in [false, true] {
@@ -179,7 +193,29 @@ fn merging_preserves_agent_mark_until_the_owner_edits() {
 }
 
 #[test]
-fn a_contact_a_server_keeps_is_not_merged_and_says_why() {
+fn a_writable_server_folder_is_merged_and_its_changes_wait_for_the_server() {
+    let mut s = Session::empty();
+    let (account, folder) = server_folder(&mut s, true);
+    let keep = add(&mut s, in_folder(account, folder, "keep", person("Ada", "Lovelace", "ada@example.org", "")));
+    let other = add(&mut s, in_folder(account, folder, "other", person("Ada", "Lovelace", "other@example.org", "")));
+    let before = s.mailbox.contacts.clone();
+    s.run("people.merge", &json!({"keep": keep, "others": [other]})).unwrap();
+    assert!(s.mailbox.contact(other).is_none());
+    let changes = &s.mailbox.contact_changes;
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let changed = changes.iter().find(|c| c.contact == keep).expect("the kept one is noted as changed");
+    assert_eq!(changed.kind, ContactChangeKind::Change);
+    assert!(changed.fields.contains(&ContactField::Emails), "{:?}", changed.fields);
+    let deleted = changes.iter().find(|c| c.contact == other).expect("the other is noted as deleted");
+    assert_eq!((deleted.kind, deleted.remote.as_str()), (ContactChangeKind::Delete, "other"));
+    // One undo puts both contacts back and drops what was to go up.
+    assert!(s.undo());
+    assert_eq!(s.mailbox.contacts, before);
+    assert!(s.mailbox.contact_changes.is_empty(), "{:?}", s.mailbox.contact_changes);
+}
+
+#[test]
+fn a_server_contact_outside_a_writable_folder_is_not_merged_and_says_why() {
     let mut s = Session::empty();
     let account = s.run("account.add", &json!({"email": "owner@example.org", "kind": "microsoft"})).unwrap()["id"].as_u64().unwrap();
     let mine = add(&mut s, person("Ada", "", "ada@example.org", ""));
@@ -194,11 +230,101 @@ fn a_contact_a_server_keeps_is_not_merged_and_says_why() {
     }
     assert_eq!(s.mailbox.contacts, before);
     let g = groups(&mut s, json!({}));
-    assert_eq!(g.len(), 1);
     assert_eq!(g[0]["mergeable"], json!(false));
-    assert_eq!(g[0]["keep"], json!(mine));
     assert_eq!(g[0]["locked"][0]["id"], json!(kept));
-    assert!(g[0]["locked"][0]["why"].as_str().unwrap().contains("kept by the server"));
+}
+
+#[test]
+fn a_contact_in_a_read_only_server_folder_is_not_merged_and_says_why() {
+    let mut s = Session::empty();
+    let (account, folder) = server_folder(&mut s, false);
+    let mine = add(&mut s, person("Ada", "", "ada@example.org", ""));
+    let kept = add(&mut s, in_folder(account, folder, "keep", person("Ada", "Lovelace", "ada@example.org", "")));
+    let before = s.mailbox.contacts.clone();
+    for (keep, other) in [(mine, kept), (kept, mine)] {
+        let why = err(&mut s, "people.merge", json!({"keep": keep, "others": [other]}));
+        assert!(why.contains("can only be read") && why.contains("can't be merged"), "{why}");
+    }
+    assert_eq!(s.mailbox.contacts, before);
+    assert!(s.mailbox.contact_changes.is_empty(), "nothing waits for the server");
+    let g = groups(&mut s, json!({"ids": [mine, kept]}));
+    assert_eq!(g[0]["mergeable"], json!(false));
+    assert_eq!(g[0]["locked"][0]["id"], json!(kept));
+    assert!(g[0]["locked"][0]["why"].as_str().unwrap().contains("can only be read"));
+}
+
+/// An account whose calendars and address books are on a server, and one address book of it.
+fn dav_book(s: &mut Session, writable: bool) -> (u64, String) {
+    s.dav_enabled = true;
+    let account = s
+        .run(
+            "account.add",
+            &json!({
+                "email": "dav@example.org",
+                "kind": "dav",
+                "dav": {"contactHomes": ["https://dav.example.org/carddav/dav@example.org/"]},
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let book = "https://dav.example.org/carddav/dav@example.org/contacts/personal/".to_string();
+    s.mailbox.contact_books.push(ContactBook {
+        account,
+        id: book.clone(),
+        name: "My contacts".into(),
+        rights: if writable { Rights::Edit } else { Rights::Read },
+    });
+    (account, book)
+}
+
+/// A contact of the address book `book` that its server has as `remote`.
+fn in_book(account: u64, book: &str, remote: &str, c: Contact) -> Contact {
+    Contact {
+        book: "My contacts".into(),
+        book_id: book.into(),
+        origin: Origin { account, id: format!("{book}{remote}"), change_key: "\"1\"".into(), ..Default::default() },
+        ..c
+    }
+}
+
+#[test]
+fn a_writable_dav_address_book_is_merged_and_its_cards_wait_to_go_up() {
+    let mut s = Session::empty();
+    let (account, book) = dav_book(&mut s, true);
+    let keep = add(&mut s, in_book(account, &book, "keep.vcf", person("Ada", "Lovelace", "ada@example.org", "")));
+    let other = add(&mut s, in_book(account, &book, "other.vcf", person("Ada", "Lovelace", "other@example.org", "")));
+    let before = s.mailbox.contacts.clone();
+    s.run("people.merge", &json!({"keep": keep, "others": [other]})).unwrap();
+    assert!(s.mailbox.contact(other).is_none());
+    let changes = &s.mailbox.book_contact_changes;
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let changed = changes.iter().find(|c| c.contact == keep).expect("the kept card waits");
+    assert_eq!(
+        (changed.kind, changed.remote.as_str(), changed.book.as_str()),
+        (BookChangeKind::Update, format!("{book}keep.vcf").as_str(), book.as_str())
+    );
+    assert!(changed.card.contains("other@example.org"), "{}", changed.card);
+    let deleted = changes.iter().find(|c| c.kind == BookChangeKind::Delete).expect("the other card is deleted there");
+    assert_eq!((deleted.remote.as_str(), deleted.book.as_str()), (format!("{book}other.vcf").as_str(), book.as_str()));
+    // One undo puts both cards back and forgets what was to go up.
+    assert!(s.undo());
+    assert_eq!(s.mailbox.contacts, before);
+    assert!(s.mailbox.book_contact_changes.is_empty(), "{:?}", s.mailbox.book_contact_changes);
+}
+
+#[test]
+fn a_contact_in_a_read_only_dav_address_book_is_not_merged_and_says_why() {
+    let mut s = Session::empty();
+    let (account, book) = dav_book(&mut s, false);
+    let keep = add(&mut s, in_book(account, &book, "keep.vcf", person("Ada", "Lovelace", "ada@example.org", "")));
+    let other = add(&mut s, in_book(account, &book, "other.vcf", person("Ada", "Lovelace", "other@example.org", "")));
+    let why = err(&mut s, "people.merge", json!({"keep": keep, "others": [other]}));
+    assert!(why.contains("address book") && why.contains("can only be read") && why.contains("can't be merged"), "{why}");
+    assert!(s.mailbox.book_contact_changes.is_empty(), "nothing waits for the server");
+    let g = groups(&mut s, json!({"ids": [keep, other]}));
+    assert_eq!(g[0]["mergeable"], json!(false));
+    assert_eq!(g[0]["locked"].as_array().unwrap().len(), 2);
 }
 
 #[test]
