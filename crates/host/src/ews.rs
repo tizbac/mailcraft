@@ -661,6 +661,7 @@ fn directory_person(c: Candidate) -> DirectoryPerson {
         phone: c.phone,
         mobile: c.mobile,
         office: c.office,
+        certificates: Vec::new(),
     }
 }
 

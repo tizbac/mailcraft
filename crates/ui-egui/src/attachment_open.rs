@@ -168,7 +168,6 @@ fn checked_file(name: &str, p: &Value, draft: bool, mail: bool) -> Result<String
             opening::blocked_message(name)
         });
     }
-    }
     // The window asks first ([`question`]) and its yes says so; any other caller says so itself.
     if verdict.asks() && p.get("confirmed").and_then(Value::as_bool) != Some(true) {
         return Err("bad parameters: this kind of file is asked about first; `\"confirmed\": true` says the owner said yes".into());

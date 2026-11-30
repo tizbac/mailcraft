@@ -77,8 +77,8 @@ Run these from the repository root; each should still find something.
 
 ```bash
 grep -q 'mailcraft.applicationId' apps/mailcraft-android/app/build.gradle.kts
-grep -q 'fun has_calendars' crates/mobile/src/queries.rs
-grep -q 'has_calendars' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/SystemSync.kt
+grep -q 'fn has_calendars' crates/mobile/src/queries.rs
+grep -q 'it.calendars' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/SystemSync.kt
 grep -q 'find_linchange_homes' crates/net/src/dav_find.rs crates/mobile/src/accounts.rs
 grep -q 'LinchangeApproval' crates/ui-egui/src/account_setup.rs
 grep -q 'sync.davConflicts' crates/engine/src/cmd/dav_sync.rs

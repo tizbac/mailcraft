@@ -1311,7 +1311,11 @@ impl<E: HttpExchange> Run<'_, E> {
             // (A fault that names the schema, the version or the request: this server has no archive.)
             Err(Asked::Code(code)) if says_no_archive(&code) => ArchiveProbe::Absent,
             Err(Asked::Code(_)) => ArchiveProbe::Unknown,
+<<<<<<< HEAD
             Err(Asked::Stop(_) | Asked::Bad | Asked::Lost | Asked::Unusable(_) | Asked::Unreadable(_)) => ArchiveProbe::Unknown,
+=======
+            Err(Asked::Stop(_) | Asked::Bad | Asked::Lost | Asked::Unreadable(_) | Asked::Unusable(_) | Asked::TooLarge) => ArchiveProbe::Unknown,
+>>>>>>> 774290e26 (rebase: the fork's work on upstream 0.16.0)
         };
         log::info!("ews: online archive probe: {probe:?}");
         probe

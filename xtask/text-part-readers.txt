@@ -28,6 +28,7 @@ crates/mime-model/src/lib.rs 5  # the mailbox's message to and from mime's, as i
 crates/ews/src/standin_write.rs 2  # the EWS stand-in server's own XML (a test server)
 crates/ews/src/directory.rs 3  # an EWS calendar item's Body element (an XML node, not a mail Message): the appointment's notes as plain text, and whether they were cut
 crates/engine/src/import_pst.rs 1  # size of what was imported
+crates/engine/src/import_pst.rs 5  # size of what was imported; an item's body text as the file has it
 crates/engine/src/import_pst/item.rs 2  # import: hashing a copy, an empty body
 crates/engine/src/cmd/account.rs 2  # bytes in memory; the note an Encrypted Sent copy is given as its text (#30 part 7)
 crates/engine/src/cmd/file.rs 1  # bytes in memory
@@ -93,8 +94,14 @@ crates/ui-egui/src/spelling.rs 1  # a spelling scan's text
 
 # Another type's body, by the forms around a whole body (`.body,` `.body)` …): HTTP replies and
 # requests, stand-in servers, forms, alerts. Listed so that a new read in these files is looked at.
+<<<<<<< HEAD
 apps/mailcraft/src/ews_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
 apps/mailcraft/src/jmap_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
+||||||| parent of 34aedb5 (rebase: the fork's work on upstream 0.16.0)
+apps/mailcraft/src/ews_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
+=======
+apps/mailcraft/src/ews_runner.rs 2  # an HTTP request's or reply's bytes, not a message's
+>>>>>>> 34aedb5 (rebase: the fork's work on upstream 0.16.0)
 crates/dav/src/http.rs 2  # an HTTP request's or reply's bytes, not a message's
 crates/engine/src/cmd/encrypting.rs 1  # a draft kept Encrypted is given a note as its text, never its own (#30 part 7)
 crates/engine/src/cmd/graph_drafts.rs 2  # a draft's body compared to send its change up; a Graph change's body
@@ -138,3 +145,9 @@ crates/ui-egui/src/alerts.rs 1  # a desktop alert's body text
 crates/net/src/dav.rs 1  # an HTTP request's or reply's bytes, not a message's
 crates/net/src/graph/contacts.rs 4  # a Graph request's or reply's body (JSON), not a message's
 crates/ui-egui/src/spelling_dialog.rs 1  # the owner's own draft being checked for spelling (not a received message)
+crates/ews/src/directory.rs 1  # the directory's own XML bodies (a to-do's text), not a message's
+crates/host/src/ews.rs 1  # the address list's own XML bodies, not a message's
+crates/mime-model/src/msg.rs 7  # an Outlook .msg file's own body fields, not a message's text part
+crates/net/src/dav_contacts.rs 3  # DAV request and answer bodies, not a message's
+crates/net/src/linchange.rs 1  # a sign-in page's body, not a message's
+crates/ui-egui/src/print.rs 1  # the text part the reading pane shows, printed

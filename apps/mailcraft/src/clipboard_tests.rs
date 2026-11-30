@@ -48,15 +48,15 @@ fn a_spreadsheet_copy_keeps_the_table_its_rows_sit_in() {
     assert!(said.ends_with("</table>"), "{said}");
     assert!(said.contains("<col width=69 span=2><tr><td>Part</td>"), "{said}");
     assert_eq!(fragment("Version:1.0\r\n<!--StartFragment--><p>Hello</p><!--EndFragment-->"), "<p>Hello</p>");
-    // Rows with no table round them at all stay as they were.
-    assert_eq!(fragment("Version:1.0\r\n<!--StartFragment--><tr><td>a</td></tr><!--EndFragment-->"), "<tr><td>a</td></tr>");
-    // A table closed before the fragment is not the rows' own.
+    // Rows with no table round them at all are put back in one, as an Excel copy's are.
+    assert_eq!(fragment("Version:1.0\r\n<!--StartFragment--><tr><td>a</td></tr><!--EndFragment-->"), "<table><tr><td>a</td></tr></table>");
+    // A table closed before the fragment is not the rows' own, so they are put in one.
     assert_eq!(
         fragment("Version:1.0\r\n<table><tr><td>x</td></tr></table><!--StartFragment--><tr><td>a</td></tr><!--EndFragment-->"),
-        "<tr><td>a</td></tr>"
+        "<table><tr><td>a</td></tr></table>"
     );
     // In any case the tags are read, and the scan stops at the end of the fragment.
-    assert_eq!(fragment("Version:1.0\r\n<TABLE><tr><td>x</td></TABLE><!--StartFragment--><TD>a</TD><!--EndFragment-->"), "<TD>a</TD>");
+    assert_eq!(fragment("Version:1.0\r\n<TABLE><tr><td>x</td></TABLE><!--StartFragment--><TD>a</TD><!--EndFragment-->"), "<table><TD>a</TD></table>");
 }
 
 #[test]

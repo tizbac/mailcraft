@@ -17,7 +17,7 @@
 | View | 14 | 0 | 20 |
 | Navigation | 4 | 0 | 5 |
 | Message | 32 | 0 | 32 |
-| Insert | 7 | 0 | 13 |
+| Insert | 8 | 0 | 13 |
 | Picture Format | 1 | 0 | 1 |
 | Options | 7 | 0 | 12 |
 | Format Text | 5 | 0 | 8 |
@@ -58,7 +58,6 @@
 | View | Window | Open in New Window | `view.newWindow` |
 | View | Window | Focus Reading | `view.immersiveReader` |
 | Navigation | Modules | Notes | `view.notes` |
-| Insert | Tables | Table | `insert.table` |
 | Insert | Links | Bookmark | `insert.bookmark` |
 | Insert | Text | Saved Text | `insert.quickParts` |
 | Insert | Symbols | Equation | `insert.equation` |
