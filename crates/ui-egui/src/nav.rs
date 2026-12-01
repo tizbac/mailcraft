@@ -508,6 +508,12 @@ fn heading(app: &mut MailApp, ui: &mut Ui, id: Id, name: &str, height: f32, text
                 }
                 ui.separator();
             }
+            if ui.add(egui::Button::new(tl!("New Folder…")).min_size(vec2(190.0, 0.0))).clicked() {
+                // At the account's top level: beside its Inbox, not inside it. The folder is
+                // made here first and put on the server when mail is moved into it, as anywhere else.
+                let _ = app.run("ui.dialog", json!({"name": "folder", "mode": "new", "parent": null, "account": id}));
+                ui.close();
+            }
             if ui.add(egui::Button::new(tl!("Properties…")).min_size(vec2(180.0, 0.0))).clicked() {
                 let _ = app.run("folder.properties", json!({"account": id}));
                 ui.close();

@@ -90,7 +90,25 @@ fn rename_folder_without_a_name_asks_for_the_folder_s_new_name() {
     // New Folder still asks for a folder in the one in view.
     a.dialog = None;
     assert_eq!(a.run("folder.new", json!({})).unwrap()["pending"], "folder");
-    assert!(matches!(a.dialog, Some(Dialog::Folder { mode: FolderMode::New { parent: Some(p) }, .. }) if p == reports));
+    assert!(matches!(a.dialog, Some(Dialog::Folder { mode: FolderMode::New { parent: Some(p), .. }, .. }) if p == reports));
+}
+
+#[test]
+fn a_folder_at_an_account_s_top_level_is_asked_for_the_account() {
+    use crate::dialogs::{Dialog, FolderMode};
+    let mut a = app();
+    let account = a.session.mailbox.accounts[0].id;
+    // The folder pane's account heading asks for one beside the Inbox, not inside it.
+    match Dialog::open("folder", &mut a, &json!({"mode": "new", "parent": null, "account": account})) {
+        Some(Dialog::Folder { mode: FolderMode::New { parent, account: named }, .. }) => {
+            assert_eq!((parent, named), (None, Some(account)), "the top level of the account named");
+        }
+        other => panic!("the account heading opened a dialog that is not the folder one: {:?}", other.map(|d| d.name())),
+    }
+    // And the engine makes it there: a sibling of the Inbox, not a child of it.
+    let id = a.session.run("folder.new", &json!({"name": "Receipts", "parent": null, "account": account})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(a.session.mailbox.folder(id).unwrap().parent, None, "at the account's top level");
+    assert_eq!(a.session.mailbox.folder(id).unwrap().account, account);
 }
 
 #[test]
