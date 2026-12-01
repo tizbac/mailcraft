@@ -53,6 +53,9 @@ is not version-pinned: the WineHQ repository's newest development build is used.
 
 The MSI embeds the license, built from `LICENSE-MIT` and `LICENSE-APACHE` by
 `make-license-rtf.py` exactly as `package.ps1` builds it, so it cannot drift from the repository.
+The stage folder also holds `NOTICE` and the spelling dictionary's copyright
+(`assets/dictionaries/en_US/README_en_US.txt`, installed as `LICENSE-en_US-dictionary.txt`), which
+`mailcraft.wxs` installs beside the binaries; the portable zip carries both too.
 The two programs are checked for the x64 machine type and the expected PE subsystem (GUI for the
 app, console for the CLI) before packaging, and `mailcraft-cli --version` is run under Wine as a
 smoke test.

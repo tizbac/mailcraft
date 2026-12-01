@@ -146,6 +146,19 @@ rm -rf "$STAGE" "$PORTABLE"
 mkdir -p "$STAGE" "$DIST"
 cp "$BUILD/mailcraft.exe" "$BUILD/mailcraft-cli.exe" "$STAGE/"
 
+# Beside the binaries, as package.ps1 stages them: the third-party notice and the spelling
+# dictionary's copyright (SCOWL / Ispell). mailcraft.wxs installs both as their own components, so
+# the MSI build fails when either is missing from the stage.
+for pair in "NOTICE:NOTICE" "assets/dictionaries/en_US/README_en_US.txt:LICENSE-en_US-dictionary.txt"; do
+    src="/src/${pair%%:*}"
+    dest="$STAGE/${pair#*:}"
+    [[ -f "$src" ]] || {
+        echo "error: $src is missing; the MSI needs it as ${pair#*:}" >&2
+        exit 1
+    }
+    cp "$src" "$dest"
+done
+
 # ---- signing (optional) ------------------------------------------------------------------------
 if [ -n "${WINDOWS_CERTIFICATE:-}" ]; then
     sign_files "$STAGE/mailcraft.exe" "$STAGE/mailcraft-cli.exe"
@@ -177,9 +190,10 @@ if [ "$msi_only" -eq 0 ]; then
     echo "==> portable zip"
     mkdir -p "$PORTABLE"
     cp "$STAGE/mailcraft.exe" "$STAGE/mailcraft-cli.exe" "$PORTABLE/"
-    for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
+    for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE NOTICE; do
         if [ -f "/src/$f" ]; then cp "/src/$f" "$PORTABLE/"; fi
     done
+    cp "/src/assets/dictionaries/en_US/README_en_US.txt" "$PORTABLE/LICENSE-en_US-dictionary.txt"
     rm -f "$ZIP"
     (cd "$(dirname "$PORTABLE")" && zip -qr "$ZIP" "$(basename "$PORTABLE")")
 fi

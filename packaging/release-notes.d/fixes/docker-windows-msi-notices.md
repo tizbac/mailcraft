@@ -1,0 +1,1 @@
+- Windows: the MSI built on Linux with Docker carries the third-party notice and the spelling dictionary's copyright beside the binaries, as the Windows build does; without them WiX refused the installer and `packaging/windows/docker/build.sh` failed.

@@ -1,0 +1,1 @@
+| 2026-12-01 | The Docker Windows x64 build stages `NOTICE` and the dictionary's copyright in the MSI's stage folder, as `package.ps1` does; `mailcraft.wxs` installs both, so the build failed at WiX without them |
