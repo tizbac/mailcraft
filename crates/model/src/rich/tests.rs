@@ -474,6 +474,8 @@ fn auto_capitalization_keeps_the_delimiter_when_the_table_uses_the_rest_of_stora
         rowspan: 1,
         background: None,
         alignment: CellAlignment::Left,
+        image: None,
+        borders: CellBorders::ALL,
     };
     let table = std::sync::Arc::new(PastedTable::new(1, vec![vec![cell]]).unwrap());
     let text = RichText::from_paragraphs(vec![Paragraph::new(vec![Run::table(table)], ListKind::None), Paragraph::default()]);

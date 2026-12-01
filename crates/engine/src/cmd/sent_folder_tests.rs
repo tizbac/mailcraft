@@ -54,8 +54,13 @@ fn a_server_copy_takes_the_read_state_chosen_for_it_when_it_comes_down() {
         ..Default::default()
     };
     let id = s.mailbox.add_message(going).unwrap();
-    let done =
-        mailcraft_model::sync::SendDone { message: id, outcome: mailcraft_model::sync::SendOutcome::Sent, draft: None, draft_left: String::new() };
+    let done = mailcraft_model::sync::SendDone {
+        message: id,
+        outcome: mailcraft_model::sync::SendOutcome::Sent,
+        draft: None,
+        draft_left: String::new(),
+        blind_sent: Vec::new(),
+    };
     // The owner chose unread: the copy that the server files is set so when it comes down.
     super::graph_send::send_done_at(&mut s.mailbox, account, &done, s.interface_language, &mut Vec::new(), true, Some(NOW));
     let copy = mailcraft_model::Message {
@@ -103,6 +108,6 @@ fn a_sent_message_leaves_the_outbox_without_a_sent_copy() {
         })
         .unwrap();
     let result = SyncResult { sent: vec![id], ..Default::default() };
-    assert_eq!(super::account::file_sent(&mut s.mailbox, account, &result, false, false, NOW), 1);
+    assert_eq!(super::account::file_sent(&mut s.mailbox, account, &result, false, false, NOW, Default::default()), 1);
     assert!(s.mailbox.message(id).is_none(), "it left the Outbox and no copy was kept");
 }

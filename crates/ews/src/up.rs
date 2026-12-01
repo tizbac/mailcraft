@@ -52,7 +52,6 @@ const MAX_CLEAR_COPIES: usize = 10;
 
 const LACKS_PROPERTY: [&str; 3] = ["ErrorInvalidPropertyRequest", "ErrorInvalidPropertyForOperation", "ErrorInvalidPropertySet"];
 
-
 const MOVE_BATCH: usize = 25;
 
 /// The moves at the head of `changes` that can go up in one request: into one folder that is
@@ -294,7 +293,7 @@ impl<E: HttpExchange> Run<'_, E> {
             emit_up(request, piece, done, total, emit);
             ended?;
         }
- may have left of a message sent or kept
+        // The clear copies a save whose answer was lost may have left of a message sent or kept
         // Encrypted (#30 part 7): found in Drafts by the marker and moved to Deleted Items, as for
         // a Microsoft account. One that can't be looked for is looked for next run.
         for marker in request.clear_copies.iter().take(MAX_CLEAR_COPIES) {

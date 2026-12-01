@@ -236,7 +236,7 @@ msgid "(no recipients)"
 msgstr "(受信者なし)"
 
 #. android, interface, what a command says, why a mail server couldn't be used
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/print.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
 #, fuzzy
 msgid "(no subject)"
 msgstr "(件名なし)"
@@ -3211,6 +3211,11 @@ msgstr "予定表が重複しています"
 #, fuzzy
 msgid "Calendar Server Password"
 msgstr "予定表サーバーのパスワード"
+
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
+msgid "Calendar address (CalDAV)"
+msgstr ""
 
 #. command label
 #: crates/engine/src/cmd/dav_sync.rs
@@ -6338,6 +6343,16 @@ msgid "Encrypted at Send to {n} recipient and you"
 msgid_plural "Encrypted at Send to {n} recipients and you"
 msgstr[0] "送信時に受信者 {n} 人とあなた宛てに暗号化"
 
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ImapAccountScreen.kt
+msgid "Encrypted from the first byte (TLS)"
+msgstr ""
+
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ImapAccountScreen.kt
+msgid "Encrypted from the first byte (off uses STARTTLS)"
+msgstr ""
+
 #. command label
 #: crates/engine/src/cmd/encrypting.rs
 #, fuzzy
@@ -7711,7 +7726,7 @@ msgid_plural "Gmail wouldn't move {n} messages; they stay where Gmail has them"
 msgstr[0] "Gmail が {n} 通のメッセージの移動を受け付けませんでした。Gmail 側にある場所のままになります"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "GnuPG"
 msgstr "GnuPG"
@@ -9037,12 +9052,6 @@ msgstr "このインポートの間だけメモリに保持し、書き込まれ
 msgid "It is held in memory until MailCraft closes, and never saved. Send Again sends a message that waits for it; an Encrypted message is opened again at once."
 msgstr "MailCraft を閉じるまでメモリに保持され、保存されることはありません。再送信は、これを待っているメッセージを送信します。暗号化されたメッセージはすぐにもう一度開かれます。"
 
-#. what a command says
-#: crates/engine/src/cmd/people_merge.rs
-#, fuzzy
-msgid "It is kept by the server of {who}, and changes made here are not sent back yet, so it can't be merged here."
-msgstr "{who}のサーバーで保持されており、ここで行った変更はまだ送り返されないため、ここでは統合できません。"
-
 #. interface
 #: crates/ui-egui/src/opening.rs
 #, fuzzy
@@ -9563,7 +9572,7 @@ msgid "Key made:"
 msgstr "作成した鍵:"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "Keychain"
 msgstr "キーチェーン"
@@ -10906,9 +10915,8 @@ msgstr "メッセージ メニュー"
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
-#, fuzzy
-msgid "Message queued. Sending from this phone is not available yet."
-msgstr "メッセージをキューに追加しました。このスマートフォンからの送信はまだ利用できません。"
+msgid "Message queued. It goes with the next Send/Receive."
+msgstr ""
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
@@ -13895,19 +13903,14 @@ msgstr ""
 
 #. interface
 #: crates/ui-egui/src/digital_signatures.rs
+#, fuzzy
 msgid "OpenPGP key"
-msgstr ""
+msgstr "OpenPGP 鍵"
 
 #. interface
 #: crates/ui-egui/src/open_shared.rs
 msgid "Opened the address book of {address}. It is read at the next Send/Receive, and kept on this computer only."
 msgstr ""
-
-#. interface
-#: crates/ui-egui/src/digital_signatures.rs
-#, fuzzy
-msgid "OpenPGP key"
-msgstr "OpenPGP 鍵"
 
 #. interface
 #: crates/ui-egui/src/open_shared.rs
@@ -16448,11 +16451,6 @@ msgstr "下書きの保存"
 
 #. interface
 #: crates/ui-egui/src/account_setup.rs
-msgid "Save or discard changes here before choosing how this account signs."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/account_setup.rs
 #, fuzzy
 msgid "Save or discard changes here before choosing how this account signs."
 msgstr "このアカウントの署名方法を選ぶ前に、ここで変更を保存または破棄してください。"
@@ -18086,12 +18084,6 @@ msgstr ""
 #, fuzzy
 msgid "Side-by-Side"
 msgstr "並べて表示"
-
-#. command label, ribbon
-#: crates/engine/src/cmd/signing.rs crates/ui-egui/src/ribbon.rs
-#, fuzzy
-msgid "Sign"
-msgstr "署名"
 
 #. interface
 #: crates/ui-egui/src/dialogs.rs
@@ -20033,12 +20025,6 @@ msgstr ""
 "アドレスで開いたコピーを削除しますか? もう一方は残り、サーバー上では何も変更されません。"
 
 #. interface
-#: crates/ui-egui/src/dav_password_ask.rs
-#, fuzzy
-msgid "The calendar server needs its password."
-msgstr "予定表サーバーにはパスワードが必要です。"
-
-#. interface
 #: crates/ui-egui/src/dav_job.rs
 msgid "The calendar server didn't take \"{title}\": it is kept in a calendar on this computer."
 msgid_plural "The calendar server didn't take {n} new events: they are kept in a calendar on this computer."
@@ -20929,6 +20915,11 @@ msgstr "印刷するページがページ番号の一覧になっていません
 #, fuzzy
 msgid "The passphrase or PIN you typed was wrong."
 msgstr "入力したパスフレーズまたは PIN が正しくありませんでした。"
+
+#. interface
+#: crates/ui-egui/src/account_setup.rs
+msgid "The password you type there is never given to MailCraft; the page creates a separate application password for this computer."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/calendar_view.rs
@@ -23506,6 +23497,11 @@ msgid "Try again"
 msgstr "再試行"
 
 #. interface
+#: crates/ui-egui/src/account_setup.rs
+msgid "Try again to open the page, or cancel and check the server's address."
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/reading/encrypted.rs
 #, fuzzy
 msgid "Try to open this message again with your keys"
@@ -24484,7 +24480,7 @@ msgid "Window"
 msgstr "ウィンドウ"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "Windows certificate store"
 msgstr "Windows の証明書ストア"
@@ -25631,6 +25627,11 @@ msgstr "先にアカウントを追加してください (ファイル › ア�
 #, fuzzy
 msgid "add at least one recipient"
 msgstr "受信者を 1 人以上追加してください"
+
+#. what a command says, why a command can't run
+#: crates/engine/src/cmd/contacts_opened.rs
+msgid "address books open under an Exchange server account"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/agent_gate.rs
@@ -27298,11 +27299,6 @@ msgstr "サイズが {min} KB から {max} KB"
 #, fuzzy
 msgid "some Bcc recipients have their copy of this message already, so it can't be written again"
 msgstr "一部の BCC の宛先はこのメッセージのコピーをすでに受け取っているため、書き直すことはできません"
-
-#. interface
-#: crates/ui-egui/src/digital_signatures.rs
-msgid "smartcard {name}"
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/forms/junk.rs

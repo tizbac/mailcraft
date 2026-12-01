@@ -74,7 +74,10 @@ fn encrypted(to: &[&str], bcc: &[&str], sent: &[&str]) -> Box<Message> {
 }
 
 fn send(message: Box<Message>) -> GraphMailRequest {
-    GraphMailRequest { sends: vec![SendUp { message: 5, draft: None, mime: Some(message), discard: String::new() }], ..Default::default() }
+    GraphMailRequest {
+        sends: vec![SendUp { message: 5, draft: None, mime: Some(message), discard: String::new(), ..Default::default() }],
+        ..Default::default()
+    }
 }
 
 fn in_sent_items(server: &StandIn) -> usize {

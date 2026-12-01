@@ -175,7 +175,6 @@ fn a_result_beyond_the_caps_is_refused() {
         ("a long marker", Box::new(|r| r.cleared[0].marker = "m".repeat(257))),
         ("an empty marker", Box::new(|r| r.cleared[0].marker = String::new())),
         ("a long id of a copy taken", Box::new(|r| r.cleared[0].taken = vec![long_id.clone()])),
-
         ("more changes up than it had to send", Box::new(|r| r.up = Some(UpProgress { done: 3, total: 2 }))),
         (
             "an unreadable change with a kind that is too long",

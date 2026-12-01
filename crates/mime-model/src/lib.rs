@@ -16,7 +16,6 @@ use mailcraft_model::{Address, Attachment, Body, FlagStatus, Importance, Message
 
 pub mod msg;
 
-
 pub use mailcraft_mime::{NOT_ENCRYPTED, NOT_SIGNED, WriteOptions, is_encrypted, multipart_encrypted, smime_enveloped};
 
 /// Read an Internet message (an `.eml` file, or what a server hands over) as a message of the

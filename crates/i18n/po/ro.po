@@ -234,7 +234,7 @@ msgid "(no recipients)"
 msgstr "(fără destinatari)"
 
 #. android, interface, what a command says, why a mail server couldn't be used
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/print.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
 #, fuzzy
 msgid "(no subject)"
 msgstr "(fără subiect)"
@@ -3218,6 +3218,11 @@ msgstr "Calendar listat de două ori"
 #, fuzzy
 msgid "Calendar Server Password"
 msgstr "Parola serverului de calendar"
+
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
+msgid "Calendar address (CalDAV)"
+msgstr ""
 
 #. command label
 #: crates/engine/src/cmd/dav_sync.rs
@@ -6351,6 +6356,16 @@ msgstr[0] "Criptat la Trimitere către {n} destinatar și dumneavoastră"
 msgstr[1] "Criptat la Trimitere către {n} destinatari și dumneavoastră"
 msgstr[2] "Criptat la Trimitere către {n} de destinatari și dumneavoastră"
 
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ImapAccountScreen.kt
+msgid "Encrypted from the first byte (TLS)"
+msgstr ""
+
+#. android
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ImapAccountScreen.kt
+msgid "Encrypted from the first byte (off uses STARTTLS)"
+msgstr ""
+
 #. command label
 #: crates/engine/src/cmd/encrypting.rs
 #, fuzzy
@@ -7744,7 +7759,7 @@ msgstr[1] "Gmail nu a mutat {n} mesaje; rămân unde le are Gmail"
 msgstr[2] "Gmail nu a mutat {n} de mesaje; rămân unde le are Gmail"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "GnuPG"
 msgstr "GnuPG"
@@ -9072,12 +9087,6 @@ msgstr "Este păstrat în memorie doar pentru acest import și nu este scris nic
 msgid "It is held in memory until MailCraft closes, and never saved. Send Again sends a message that waits for it; an Encrypted message is opened again at once."
 msgstr "Este păstrat în memorie până se închide MailCraft și nu este salvat niciodată. Trimitere din nou trimite un mesaj care îl așteaptă; un mesaj criptat se redeschide imediat."
 
-#. what a command says
-#: crates/engine/src/cmd/people_merge.rs
-#, fuzzy
-msgid "It is kept by the server of {who}, and changes made here are not sent back yet, so it can't be merged here."
-msgstr "Este păstrat de serverul lui {who}, iar modificările făcute aici nu sunt încă trimise înapoi, deci nu poate fi combinat aici."
-
 #. interface
 #: crates/ui-egui/src/opening.rs
 #, fuzzy
@@ -9600,7 +9609,7 @@ msgid "Key made:"
 msgstr "Cheie creată:"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "Keychain"
 msgstr "Keychain"
@@ -10947,9 +10956,8 @@ msgstr "Meniul mesajului"
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
-#, fuzzy
-msgid "Message queued. Sending from this phone is not available yet."
-msgstr "Mesaj pus în coadă. Trimiterea de pe acest telefon nu este încă disponibilă."
+msgid "Message queued. It goes with the next Send/Receive."
+msgstr ""
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
@@ -13940,19 +13948,14 @@ msgstr ""
 
 #. interface
 #: crates/ui-egui/src/digital_signatures.rs
+#, fuzzy
 msgid "OpenPGP key"
-msgstr ""
+msgstr "Cheie OpenPGP"
 
 #. interface
 #: crates/ui-egui/src/open_shared.rs
 msgid "Opened the address book of {address}. It is read at the next Send/Receive, and kept on this computer only."
 msgstr ""
-
-#. interface
-#: crates/ui-egui/src/digital_signatures.rs
-#, fuzzy
-msgid "OpenPGP key"
-msgstr "Cheie OpenPGP"
 
 #. interface
 #: crates/ui-egui/src/open_shared.rs
@@ -16502,11 +16505,6 @@ msgstr "Salvare ciornă"
 
 #. interface
 #: crates/ui-egui/src/account_setup.rs
-msgid "Save or discard changes here before choosing how this account signs."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/account_setup.rs
 #, fuzzy
 msgid "Save or discard changes here before choosing how this account signs."
 msgstr "Salvați sau renunțați aici la modificări înainte de a alege cum semnează acest cont."
@@ -18150,12 +18148,6 @@ msgstr ""
 #, fuzzy
 msgid "Side-by-Side"
 msgstr "Unul lângă altul"
-
-#. command label, ribbon
-#: crates/engine/src/cmd/signing.rs crates/ui-egui/src/ribbon.rs
-#, fuzzy
-msgid "Sign"
-msgstr "Semnare"
 
 #. interface
 #: crates/ui-egui/src/dialogs.rs
@@ -20097,12 +20089,6 @@ msgstr ""
 "Eliminați copia deschisă după adresă? Cealaltă rămâne, iar pe server nu se schimbă nimic."
 
 #. interface
-#: crates/ui-egui/src/dav_password_ask.rs
-#, fuzzy
-msgid "The calendar server needs its password."
-msgstr "Serverul de calendar are nevoie de parola sa."
-
-#. interface
 #: crates/ui-egui/src/dav_job.rs
 msgid "The calendar server didn't take \"{title}\": it is kept in a calendar on this computer."
 msgid_plural "The calendar server didn't take {n} new events: they are kept in a calendar on this computer."
@@ -21003,6 +20989,11 @@ msgstr "Paginile de imprimat nu sunt o listă de numere de pagină."
 #, fuzzy
 msgid "The passphrase or PIN you typed was wrong."
 msgstr "Fraza de acces sau PIN-ul introdus era greșit."
+
+#. interface
+#: crates/ui-egui/src/account_setup.rs
+msgid "The password you type there is never given to MailCraft; the page creates a separate application password for this computer."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/calendar_view.rs
@@ -23614,6 +23605,11 @@ msgid "Try again"
 msgstr "Încercați din nou"
 
 #. interface
+#: crates/ui-egui/src/account_setup.rs
+msgid "Try again to open the page, or cancel and check the server's address."
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/reading/encrypted.rs
 #, fuzzy
 msgid "Try to open this message again with your keys"
@@ -24600,7 +24596,7 @@ msgid "Window"
 msgstr "Fereastră"
 
 #. interface
-#: crates/ui-egui/src/digital_signatures.rs crates/ui-egui/src/security.rs
+#: crates/ui-egui/src/security.rs
 #, fuzzy
 msgid "Windows certificate store"
 msgstr "Depozitul de certificate Windows"
@@ -25751,6 +25747,11 @@ msgstr "adăugați întâi un cont (Fișier › Adăugare cont)"
 #, fuzzy
 msgid "add at least one recipient"
 msgstr "adăugați cel puțin un destinatar"
+
+#. what a command says, why a command can't run
+#: crates/engine/src/cmd/contacts_opened.rs
+msgid "address books open under an Exchange server account"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/agent_gate.rs
@@ -27423,11 +27424,6 @@ msgstr "dimensiunea este între {min} KB și {max} KB"
 #, fuzzy
 msgid "some Bcc recipients have their copy of this message already, so it can't be written again"
 msgstr "unii destinatari Bcc au deja copia lor a acestui mesaj, deci nu poate fi rescris"
-
-#. interface
-#: crates/ui-egui/src/digital_signatures.rs
-msgid "smartcard {name}"
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/forms/junk.rs

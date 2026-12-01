@@ -79,6 +79,7 @@ the fork's commits are dropped on the rebase. What is dropped each time:
 | Dropped | Upstream's own |
 |---|---|
 | "outgoing mail can be signed (#30 parts 4–5)" and the tidy-up that followed it | Upstream's #30: signing and opening Encrypted mail — `crates/openpgp`, `crates/smime`, `crates/mime/src/signing.rs`, `crates/engine/src/cmd/signing.rs`, `crates/ui-egui/src/digital_signatures.rs`, `apps/mailcraft/src/signing.rs` with its `key_holders/`, and the reading pane's signature bar. The fork keeps no signing code of its own. |
+| The fork's #209 D7 commits about a calendar server's own password — asking it, remembering it once a server took it, reading it back where it is used, a refusal taking only what was refused, and a refused remembered password asked for again | Upstream's own D7, with the same files: `crates/ui-egui/src/dav_password_ask.rs`, `crates/ui-egui/src/dav_secret_read.rs` and their tests. The fork keeps only what is on top of it: the host's search (`crates/net/src/dav_find.rs`) and the Linchange homes found at sign-in. |
 
 Everything else the fork carries is still its own: upstream has no CalDAV/CardDAV writes, no
 `crates/net/src/dav_contacts.rs` or `dav_find.rs`, no `crates/ical/src/patch_occurrence.rs`, no
@@ -102,6 +103,11 @@ grep -q 'fn is_conflict' crates/ews/src/directory_run.rs
 grep -q 'internal suspend fun syncAll' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailCraftApplication.kt
 grep -q 'roundFor' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
 grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
+grep -q 'file.print' crates/engine/src/cmd/file.rs
+grep -q 'sentCopy' crates/engine/src/cmd/file.rs
+grep -q 'saveMessageFormat' crates/engine/src/cmd/file.rs
+grep -n 'pub mod msg' crates/mime-model/src/lib.rs
+ls crates/print apps/drag-out packaging/arch
 ```
 
 Then the gates: `cargo xtask mobile` and `cargo xtask ci` (plus `recordPaparazziDebug` when a phone

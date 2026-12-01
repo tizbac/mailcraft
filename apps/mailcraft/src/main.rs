@@ -48,6 +48,9 @@ mod decrypting_tests;
 mod dav_find;
 #[cfg(test)]
 mod dav_find_flow;
+mod decrypting;
+#[cfg(test)]
+mod decrypting_tests;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
 mod desktop_icons;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -629,6 +632,16 @@ fn google_client_secret() -> String {
     let built_in = option_env!("MAILCRAFT_GOOGLE_CLIENT_SECRET").unwrap_or_default();
     let secret = std::env::var("MAILCRAFT_GOOGLE_CLIENT_SECRET").unwrap_or_else(|_| built_in.into());
     if secret.len() <= 512 && secret.bytes().all(|b| b.is_ascii_graphic()) { secret } else { String::new() }
+}
+
+/// The host of an `https://` origin, as the calendar search takes one: no scheme, no port.
+fn host_of(server: &str) -> String {
+    let rest = server.trim().strip_prefix("https://").unwrap_or(server.trim());
+    let authority = rest.split('/').next().unwrap_or("");
+    match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host.to_string(),
+        _ => authority.to_string(),
+    }
 }
 
 /// Open one of the provider's pages in the system's browser: whether a browser could be started.
@@ -1475,7 +1488,15 @@ fn build_services(
                     request.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     return Err(mailcraft_ui_egui::approval::NO_BROWSER.to_string());
                 }
-                mailcraft_net::finish_linchange_app_token(&request.server, &grant, &request.cancel).map_err(|e| e.to_string())
+                let password = mailcraft_net::finish_linchange_app_token(&request.server, &grant, &request.cancel).map_err(|e| e.to_string())?;
+                // Its calendars and address books are on the same server: found from its own name,
+                // with the application password the approval just made, so the account is added
+                // with them and they work at once. A server that names none leaves the account
+                // with its mail only, as before.
+                let host = host_of(&request.server);
+                let found = mailcraft_net::dav_find::find_linchange_homes(&request.email, &host, &password);
+                let (calendar_homes, contact_homes) = found.map(|f| (f.calendar_homes, f.contact_homes)).unwrap_or_default();
+                Ok(mailcraft_ui_egui::LinchangeApproval { password, calendar_homes, contact_homes })
             })
         })),
         test_account: Some(Box::new(move |account, secret| {

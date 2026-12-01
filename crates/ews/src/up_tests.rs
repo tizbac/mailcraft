@@ -1095,7 +1095,7 @@ fn encrypted_bcc(to: &[&str], bcc: &[&str]) -> Box<Message> {
 }
 
 fn bcc_send(message: Box<Message>) -> EwsMailRequest {
-    EwsMailRequest { sends: vec![SendUp { message: 3, draft: None, mime: Some(message), discard: String::new() }], ..base() }
+    EwsMailRequest { sends: vec![SendUp { message: 3, draft: None, mime: Some(message), discard: String::new(), ..Default::default() }], ..base() }
 }
 
 /// Answers a send that stops the run (the server busy, and nobody to wait for it) from the `after`th

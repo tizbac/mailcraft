@@ -94,14 +94,8 @@ crates/ui-egui/src/spelling.rs 1  # a spelling scan's text
 
 # Another type's body, by the forms around a whole body (`.body,` `.body)` …): HTTP replies and
 # requests, stand-in servers, forms, alerts. Listed so that a new read in these files is looked at.
-<<<<<<< HEAD
-apps/mailcraft/src/ews_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
-apps/mailcraft/src/jmap_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
-||||||| parent of 34aedb5 (rebase: the fork's work on upstream 0.16.0)
-apps/mailcraft/src/ews_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
-=======
 apps/mailcraft/src/ews_runner.rs 2  # an HTTP request's or reply's bytes, not a message's
->>>>>>> 34aedb5 (rebase: the fork's work on upstream 0.16.0)
+apps/mailcraft/src/jmap_runner.rs 1  # an HTTP request's or reply's bytes, not a message's
 crates/dav/src/http.rs 2  # an HTTP request's or reply's bytes, not a message's
 crates/engine/src/cmd/encrypting.rs 1  # a draft kept Encrypted is given a note as its text, never its own (#30 part 7)
 crates/engine/src/cmd/graph_drafts.rs 2  # a draft's body compared to send its change up; a Graph change's body

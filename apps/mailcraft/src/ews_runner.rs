@@ -406,7 +406,7 @@ impl Transport {
                 log::warn!("ews transport: a failure of no known kind: {other}");
                 TransportError::Other
             }
-=======        }
+        }
     }
 
     /// A few words of what the connection itself said, for the line that says which server could
