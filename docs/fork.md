@@ -1,6 +1,6 @@
 # This fork: what is ours on top of upstream
 
-> **Last reviewed:** 2026-11-27 · **Last updated:** 2026-11-27 · **Change:** minor
+> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-11-27 · **Change:** minor
 
 MailCraft here is built from [UCS-Care-Group/mailcraft](https://github.com/UCS-Care-Group/mailcraft)
 and published from [tizbac/mailcraft](https://github.com/tizbac/mailcraft). Upstream is the base; this
@@ -29,7 +29,7 @@ Each line names what it does and where its tests live; if a rebase touches those
 |---|---|
 | The package can be named per build (`mailcraft.applicationId`), so a local build installs beside the store's copy | `app/build.gradle.kts` (`val appId`), `docs/android.md` |
 | The phone's own Calendar and Contacts apps mirror every account that has a calendar server (CalDAV/CardDAV), whatever its kind — a Linchange or IMAP account with calendars, not only a calendars-only account | `SystemSync.kt`, `MainActivity.kt`, `crates/mobile/src/queries.rs` (`has_calendars`), `Inbox.kt` (`AccountItem.calendars`) |
-| IMAP accounts added from Add Account, tried before adding, edited afterwards, and Send/Receive covering them (Graph round, then IMAP, then Exchange) | `AccountsController.kt`, `ImapAccountScreen.kt`, `MailCraftApplication.kt` (`syncAll`) |
+| IMAP accounts added from Add Account, tried before adding, edited afterwards, and Send/Receive covering them (Graph round, then IMAP, then Exchange); a message sent from the phone goes with a round of its own account started as it is sent, over its SMTP server | `AccountsController.kt`, `ImapAccountScreen.kt`, `MailCraftApplication.kt` (`syncAll`), `ComposeHost.kt` (`roundFor`), `crates/mobile/src/imap_tests.rs` |
 | Exchange server accounts on the phone (EWS) | `Accounts.kt`, `crates/mobile/src` (EWS), `MailCraftApplication.kt` |
 | Linchange sign-in through the server's page, with the server found from the domain's mail exchangers | `crates/mobile/src/accounts.rs` (`add_linchange_account`, `linchange_target`), `crates/mobile/src/linchange_tests.rs` |
 | Swipe actions with an off switch, folded accounts in the drawer, and their preferences | `SwipePrefs.kt`, `FolderPrefs.kt`, `Shell.kt`, `MainActivity.kt` |
@@ -70,6 +70,20 @@ is no longer taken as done (`directory::updated`).
 
 The catalogues (`crates/i18n/po/`) are generated from this tree with `cargo xtask i18n`; after a
 rebase they are merged from upstream's and this fork's, then regenerated. Never resolve them by hand.
+
+## What upstream has taken over, so the fork drops it
+
+Where upstream has its own implementation of something the fork also wrote, upstream's is kept and
+the fork's commits are dropped on the rebase. What is dropped each time:
+
+| Dropped | Upstream's own |
+|---|---|
+| "outgoing mail can be signed (#30 parts 4–5)" and the tidy-up that followed it | Upstream's #30: signing and opening Encrypted mail — `crates/openpgp`, `crates/smime`, `crates/mime/src/signing.rs`, `crates/engine/src/cmd/signing.rs`, `crates/ui-egui/src/digital_signatures.rs`, `apps/mailcraft/src/signing.rs` with its `key_holders/`, and the reading pane's signature bar. The fork keeps no signing code of its own. |
+
+Everything else the fork carries is still its own: upstream has no CalDAV/CardDAV writes, no
+`crates/net/src/dav_contacts.rs` or `dav_find.rs`, no `crates/ical/src/patch_occurrence.rs`, no
+Exchange server calendars, address books and to-dos, no IMAP accounts on the phone, no printing, no
+`.msg` writing, no dragging a message out of the window, and no Arch or MSI packaging.
 
 ## Checklist after a rebase
 

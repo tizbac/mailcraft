@@ -312,7 +312,7 @@ private fun CoreShell(
     }
     val pictured = rememberPictures(core, list, scope, appContext)
     val pictures = pictured.stack
-    val writing = rememberComposeHost(core, texts, scope)
+    val writing = rememberComposeHost(core, texts, scope, hub)
     TakeIncoming(texts, asked, writing, appContext)
     // A pull to refresh brings the account whose folder is on screen (all of them for a search of every account).
     val pullFor by rememberUpdatedState(pullAccount(accounts, folder?.id, query))

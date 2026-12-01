@@ -1,0 +1,1 @@
+| 2026-12-01 | minor | Gap 19: the phone sends what is written in it — a message put in the Outbox goes with a round of its own account started as it is sent, over SMTP or through its server — and IMAP and Exchange server accounts are sent and received there, so accounts other than Microsoft's are no longer left out |

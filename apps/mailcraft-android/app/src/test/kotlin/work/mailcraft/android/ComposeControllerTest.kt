@@ -245,6 +245,23 @@ class ComposeControllerTest {
         other.sendAnswer = SendResult.Sent(queued = false)
         d.send()
         assertEquals(false, (d.ui.value.done as ComposeDone.Sent).queued)
+        // The phone sends what is queued itself: it is not said to be impossible, and the round of
+        // the account it was written from is what carries it out.
+        assertEquals("Message queued. It goes with the next Send/Receive.", doneText(EnglishTexts, ComposeDone.Sent(true)))
+        assertEquals("Message sent.", doneText(EnglishTexts, ComposeDone.Sent(false)))
+        assertNull(doneText(EnglishTexts, ComposeDone.Saved))
+    }
+
+    @Test
+    fun aQueuedSendRunsTheRoundOfTheAccountItWasWrittenFrom() {
+        val sent = ComposeDone.Sent(true)
+        // The account the message is from, and none when it isn't known or is the "the one the list
+        // is in" placeholder: a round of every account then.
+        assertEquals(7uL, roundFor(composeView(account = 7uL), sent))
+        assertNull(roundFor(composeView(account = 0uL), sent))
+        assertNull(roundFor(null, sent))
+        assertNull(roundFor(composeView(account = 7uL), ComposeDone.Saved))
+        assertNull(roundFor(composeView(account = 7uL), ComposeDone.Sent(false)))
     }
 
     @Test

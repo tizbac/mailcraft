@@ -1,0 +1,1 @@
+| 2026-12-01 | minor | Rebased onto upstream 0.16.0 and after: the fork's own Digital signing (#30 parts 4–5) is dropped in favour of upstream's, and every item of the list above is checked to still be there |

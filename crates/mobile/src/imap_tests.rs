@@ -14,7 +14,9 @@ use mailcraft_engine::Session;
 use mailcraft_host::sync::SendReceive;
 
 use crate::accounts::{ImapAccountSettings, MailServer};
+use crate::compose::{ComposeStart, RecipientLine};
 use crate::fake_tests::{FakePlatform, block_on};
+use crate::records::AddressRecord;
 use crate::{Core, Event};
 
 const PASSWORD: &str = "hunter2";
@@ -216,5 +218,60 @@ fn an_imap_account_is_checked_and_edited_and_keeps_its_password() {
     let wrong = ImapAccountSettings { password: "not-the-password".into(), ..settings };
     let why = block_on(core.check_imap_account(wrong)).expect_err("a wrong password is refused").to_string();
     assert!(!why.contains("not-the-password"), "{why}");
+    core.shutdown();
+}
+
+/// A message sent from an IMAP account on the phone leaves through the account's SMTP server and
+/// comes back in Sent Items: the phone's Outbox is emptied by the same round that reads the mail.
+#[test]
+fn a_message_sent_from_an_imap_account_goes_out_over_smtp_and_comes_back_as_sent() {
+    let imap = fake::Fake::imap(fake::ImapWorld {
+        user: "ada@example.org".into(),
+        password: PASSWORD.into(),
+        can_move: true,
+        uidplus: true,
+        mailboxes: vec![
+            mailbox("INBOX", "\\HasNoChildren", 11, Vec::new()),
+            mailbox("Sent Items", "\\HasNoChildren \\Sent", 31, Vec::new()),
+            mailbox("Deleted Items", "\\HasNoChildren \\Trash", 41, Vec::new()),
+        ],
+        ..Default::default()
+    });
+    let smtp = fake::Fake::smtp(fake::SmtpWorld { user: "ada@example.org".into(), password: PASSWORD.into(), auth: true, ..Default::default() });
+    let platform = FakePlatform::new();
+    let core = Core::start_with(platform, Session::empty, SendReceive::new()).expect("a core");
+    let account = block_on(core.add_imap_account(ImapAccountSettings {
+        email: "ada@example.org".into(),
+        display_name: "Ada".into(),
+        username: String::new(),
+        password: PASSWORD.into(),
+        incoming: MailServer { host: "127.0.0.1".into(), port: imap.port, security: "none".into() },
+        outgoing: MailServer { host: "127.0.0.1".into(), port: smtp.port, security: "none".into() },
+    }))
+    .expect("the account is added");
+    let v = block_on(core.compose_start(ComposeStart::New { account, mailto: None })).expect("a message starts");
+    let v = block_on(core.compose_recipients(
+        v.compose,
+        RecipientLine::To,
+        vec![AddressRecord { name: "Kit".into(), address: "kit@example.org".into() }],
+    ))
+    .expect("the recipient is set");
+    let v = block_on(core.compose_subject(v.compose, "The fern".into())).expect("the subject is set");
+    let v = block_on(core.compose_edit(v.compose, 0, 0, "Water the fern on Tuesday.".into())).expect("the body is written");
+    let sent = block_on(core.compose_send(v.compose)).expect("the send is queued");
+    assert!(sent.queued, "an IMAP account queues what it is to send");
+    // Nothing has left this machine yet.
+    assert!(smtp.world().delivered.is_empty(), "the Outbox waits for the round");
+    let summary = block_on(core.sync_imap_now(10_000)).expect("a round");
+    assert!(summary.ran && summary.errors.is_empty(), "{summary:?}");
+    let went = smtp.world();
+    assert_eq!(went.delivered.len(), 1, "one message went out over SMTP");
+    assert_eq!(went.delivered[0].recipients, vec!["kit@example.org".to_string()], "to the one it was addressed to");
+    assert!(went.delivered[0].data.contains("The fern"), "the message as written");
+    // The Outbox is empty, and the copy the server filed comes back as Sent Items.
+    let outbox = block_on(core.folders(account)).unwrap().folders.into_iter().find(|f| f.kind == "outbox");
+    assert_eq!(outbox.map(|f| f.total), Some(0), "the Outbox is emptied by the round that sent it");
+    let sent_items = block_on(core.folders(account)).unwrap().folders.into_iter().find(|f| f.kind == "sent");
+    assert_eq!(sent_items.map(|f| f.total), Some(1), "the sent copy came back down");
     core.shutdown();
 }
