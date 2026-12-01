@@ -9,3 +9,4 @@ plan/
 /target-*/
 /craft-fonts/
 /tmp/
+apps/mailcraft-android/uniffi-bindgen/target/
