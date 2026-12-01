@@ -116,8 +116,6 @@ pub fn sends(s: &Session, account: Id) -> Vec<SendUp> {
                 _ => SendUp { message: m.id, draft: None, mime: Some(Box::new(m.clone())), discard: String::new(), sent_folder },
             }
         })
-            }
-        })
         .collect()
 }
 

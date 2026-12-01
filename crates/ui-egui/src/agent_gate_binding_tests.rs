@@ -138,7 +138,6 @@ enum Setup {
 const ROWS: &[(&str, &str, Setup)] = &[
     // Send.
     ("compose.send", "{}", Setup::Writing),
-    ("compose.sign", r#"{"value": false}"#, Setup::Signing),
     ("compose.sendLater", r#"{"at": 1900000000}"#, Setup::Writing),
     // Turning Sign off for a message that would go Digitally signed (#30).
     ("compose.sign", r#"{"value": false}"#, Setup::Signed),

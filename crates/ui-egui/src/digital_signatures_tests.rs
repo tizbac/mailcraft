@@ -31,12 +31,7 @@ impl SigningHost for OneKey {
         let key = SigningKey::new(SignatureFormat::OpenPgp, &"9C".repeat(20), "owner@example.org");
         let _ = tx.send(Ok(key
             .into_iter()
-            .map(|key| SigningChoice {
-                key,
-                addresses: vec!["owner@example.org".into()],
-                place: crate::digital_signatures::GNUPG.to_string(),
-                expires: 0,
-            })
+            .map(|key| SigningChoice { key, addresses: vec!["owner@example.org".into()], place: crate::own_keys::KeyPlace::Gnupg, expires: 0 })
             .collect()));
         rx
     }

@@ -119,9 +119,6 @@ pub struct GraphResult {
     /// For a message that wasn't sent whole (an Encrypted one to Bcc recipients): those of them who
     /// had their message, so that a send again gives them no more (#30 part 7).
     pub blind_sent: Vec<(Id, Vec<String>)>,
-    /// Outbox messages that were to be Digitally signed and couldn't be (#30): none went; they
-    /// are held, with why.
-    pub unsigned: Vec<mailcraft_model::signing::Unsigned>,
     pub events: Option<mailcraft_model::remote::EventsDownload>,
     /// The account's own main contacts folder.
     pub contacts: Option<mailcraft_model::remote::ContactsDownload>,
