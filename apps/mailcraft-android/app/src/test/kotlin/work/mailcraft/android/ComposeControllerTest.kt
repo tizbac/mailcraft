@@ -249,7 +249,9 @@ class ComposeControllerTest {
         // the account it was written from is what carries it out.
         assertEquals("Message queued. It goes with the next Send/Receive.", doneText(EnglishTexts, ComposeDone.Sent(true)))
         assertEquals("Message sent.", doneText(EnglishTexts, ComposeDone.Sent(false)))
-        assertNull(doneText(EnglishTexts, ComposeDone.Saved))
+        assertEquals("Draft saved.", doneText(EnglishTexts, ComposeDone.Saved))
+        assertNull(doneText(EnglishTexts, ComposeDone.Closed))
+        assertNull(doneText(EnglishTexts, ComposeDone.Discarded))
     }
 
     @Test
