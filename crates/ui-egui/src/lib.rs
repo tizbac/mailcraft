@@ -125,6 +125,7 @@ pub mod decrypting;
 mod dav_settings;
 #[cfg(test)]
 mod dav_settings_tests;
+pub mod decrypting;
 #[cfg(test)]
 mod dialog_focus_tests;
 #[cfg(test)]

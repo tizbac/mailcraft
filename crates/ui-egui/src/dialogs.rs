@@ -2597,7 +2597,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context) {
                     // account's own name is the place the pane's heading is.
                     let top = account
                         .and_then(|a| app.session.mailbox.account(a))
-                        .map(|a| crate::nav::account_label(a))
+                        .map(crate::nav::account_label)
                         .unwrap_or_else(|| tl!("the top level").to_string());
                     let place = parent.map(|p| crate::nav::folder_path(&app.session.mailbox, p)).unwrap_or(top);
                     ui.label(egui::RichText::new(crate::i18n::fmt(tl!("In {place}"), &[("place", &place)])).color(t.text_dim));

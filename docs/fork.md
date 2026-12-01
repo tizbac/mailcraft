@@ -100,6 +100,7 @@ grep -q 'dav_conflicts' crates/engine/src/session.rs
 grep -q 'ConflictResolution' crates/ews/src/directory.rs
 grep -q 'fn is_conflict' crates/ews/src/directory_run.rs
 grep -q 'internal suspend fun syncAll' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailCraftApplication.kt
+grep -q 'roundFor' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
 grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
 ```
 
