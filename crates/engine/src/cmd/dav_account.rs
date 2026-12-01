@@ -34,10 +34,13 @@ pub(super) fn switched_on(s: &Session) -> Option<&'static str> {
     if s.dav_enabled { None } else { Some("isn't switched on yet") }
 }
 
-/// Whether an account may have calendar and contacts servers of its own
-/// ([`Account::may_have_dav`]). The window asks the same before it offers them.
+/// Whether an account of this kind may have calendar and contacts servers of its own: one that
+/// has mail servers or a server of its own (IMAP, JMAP), not a Microsoft account (Microsoft Graph
+/// keeps its calendars), nor an Exchange server account (its calendars come from the Exchange
+/// server itself, #252), nor one that only lives here, nor a shared mailbox (which follows its
+/// owner's). The window asks the same before it offers them.
 pub fn may_have(a: &Account) -> bool {
-    a.may_have_dav()
+    !a.is_shared() && matches!(a.kind, AccountKind::Imap | AccountKind::Jmap | AccountKind::Dav)
 }
 
 /// The list of addresses a command's `key` holds, over `before`, or an error naming it.
@@ -67,7 +70,7 @@ fn set(s: &mut Session, v: &Value) -> CmdResult {
     let account = s.mailbox.account(id).ok_or_else(|| failed!("no account with id {id}", id))?;
     if !may_have(account) {
         return Err(fail(
-            "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, and a shared mailbox follows its owner's",
+            "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, an Exchange server account's are the Exchange server's own, and a shared mailbox follows its owner's",
         ));
     }
     let before = account.dav.clone();

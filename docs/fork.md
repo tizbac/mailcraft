@@ -64,7 +64,9 @@ deletion carries the `ChangeKey` the change was made on, with `ConflictResolutio
 so a copy the server changed since is answered `ErrorIrresolvableConflict`, never put over. The
 engine holds it and asks the owner which copy to keep, exactly as for DAV
 (`sync.davConflicts`, `sync.davResolve`, `Prefs::dav_conflicts`), and an update the server refused
-is no longer taken as done (`directory::updated`).
+is no longer taken as done (`directory::updated`). An Exchange server account has no CalDAV or
+CardDAV server beside it: `dav_account::may_have` keeps it out of the calendar-server settings, and
+its card in File › Info says its calendars, contacts and tasks come from the Exchange server.
 
 The same accounts' mail is the fork's own too: a page of changes is taken in whole rather than cut
 (`crates/ews/src/hierarchy.rs`, `crates/ews/src/run.rs`), a page of fifty thousand read states is
@@ -124,6 +126,8 @@ grep -q 'fn is_conflict' crates/ews/src/directory_run.rs
 grep -q 'internal suspend fun syncAll' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailCraftApplication.kt
 grep -q 'roundFor' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
 grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
+grep -q 'AccountKind::Imap | AccountKind::Jmap | AccountKind::Dav' crates/engine/src/cmd/dav_account.rs
+grep -q 'on_mail_host' crates/net/src/dav_find.rs
 grep -q 'file.print' crates/engine/src/cmd/file.rs
 grep -q 'sentCopy' crates/engine/src/cmd/file.rs
 grep -q 'saveMessageFormat' crates/engine/src/cmd/file.rs

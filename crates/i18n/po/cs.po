@@ -3284,6 +3284,11 @@ msgid "Calendars you opened by address need your permission to be read: open one
 msgstr "Kalendáře otevřené podle adresy potřebují ke čtení vaše oprávnění: otevřete jeden znovu a budete dotázáni"
 
 #. interface
+#: crates/ui-egui/src/ews_setup.rs
+msgid "Calendars, contacts and tasks: from this Exchange server"
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/shared_calendars.rs
 #, fuzzy
 msgid "Calendars: allowed"
@@ -28958,9 +28963,8 @@ msgstr "tento účet nemá složku Pošta k odeslání"
 
 #. what a command says
 #: crates/engine/src/cmd/dav_account.rs
-#, fuzzy
-msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, and a shared mailbox follows its owner's"
-msgstr "tento účet nemá vlastní server kalendářů a kontaktů: účet Microsoft uchovává kalendáře přes Microsoft a sdílená poštovní schránka se řídí svým vlastníkem"
+msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, an Exchange server account's are the Exchange server's own, and a shared mailbox follows its owner's"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/dav_sync.rs

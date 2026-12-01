@@ -3278,6 +3278,11 @@ msgid "Calendars you opened by address need your permission to be read: open one
 msgstr "アドレスで開いた予定表は、読み取るために許可が必要です。もう一度開くと許可を求められます"
 
 #. interface
+#: crates/ui-egui/src/ews_setup.rs
+msgid "Calendars, contacts and tasks: from this Exchange server"
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/shared_calendars.rs
 #, fuzzy
 msgid "Calendars: allowed"
@@ -28829,9 +28834,8 @@ msgstr "このアカウントには送信トレイ フォルダーがありま�
 
 #. what a command says
 #: crates/engine/src/cmd/dav_account.rs
-#, fuzzy
-msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, and a shared mailbox follows its owner's"
-msgstr "このアカウントには専用の予定表・連絡先サーバーがありません。Microsoft アカウントの予定表は Microsoft 経由で管理され、共有メールボックスは所有者のものに従います"
+msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, an Exchange server account's are the Exchange server's own, and a shared mailbox follows its owner's"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/dav_sync.rs

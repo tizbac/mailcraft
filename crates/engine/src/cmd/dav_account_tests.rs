@@ -131,6 +131,26 @@ fn only_an_account_with_a_server_of_its_own_may_have_one() {
         .as_u64()
         .unwrap();
     assert!(s.run("account.davSet", &json!({"id": jmap, "calendarHomes": ["https://dav.example.org/"]})).is_ok());
+    // An account of calendars and address books alone is one, of course.
+    let books = s
+        .run("account.add", &json!({"email": "calendars@example.org", "kind": "dav", "dav": {"calendarHomes": ["https://dav.example.org/"]}}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(s.mailbox.account(books).unwrap().dav.is_some(), "its own servers are kept");
+    // An Exchange server account's calendars, books and to-dos come from the Exchange server
+    // itself (#252): there is no calendar server to set up beside it.
+    let ews = s
+        .run(
+            "account.add",
+            &json!({"email": "ada@corp.example.org", "kind": "exchange", "ews": {"url": "https://mail.corp.example.org/EWS/Exchange.asmx"}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let said = s.run("account.davSet", &json!({"id": ews, "calendarHomes": ["https://dav.example.org/"]}));
+    assert!(matches!(said, Err(CmdError::Failed(_))), "{said:?}");
+    assert!(s.mailbox.account(ews).unwrap().dav.is_none(), "nothing was kept for it");
 }
 
 #[test]

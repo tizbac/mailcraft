@@ -20,10 +20,11 @@ const DAV: &str = "https://dav.example.net";
 /// One request that reached the world: its origin, and whether it carried the password.
 type Sent = (String, bool);
 
-/// The stand-in at `DAV`, and the domain's own name, whose well-known address sends the search
+/// The stand-in at `origin`, and the domain's own name, whose well-known address sends the search
 /// there.
 struct World {
     server: StandIn,
+    origin: String,
     log: Mutex<Vec<Sent>>,
 }
 
@@ -34,7 +35,15 @@ impl World {
         server.add_calendar("shared", "Shared", true);
         server.add_task_list("tasks", "Tasks");
         server.add_address_book("people", "People", false);
-        World { server, log: Mutex::new(Vec::new()) }
+        World { server, origin: DAV.into(), log: Mutex::new(Vec::new()) }
+    }
+
+    /// A stand-in at `origin` with two calendars and a book, answering nothing else.
+    fn at(origin: &str, user: &str) -> World {
+        let server = StandIn::new(origin, user, PASSWORD).unwrap();
+        server.add_calendar("work", "Work", false);
+        server.add_address_book("people", "People", false);
+        World { server, origin: origin.to_owned(), log: Mutex::new(Vec::new()) }
     }
 
     fn to(&self, origin: &str) -> Vec<Sent> {
@@ -52,7 +61,7 @@ impl HttpExchange for World {
         if request.url().starts_with("https://example.org/.well-known/") {
             return Ok(HttpResponse::new(301, Vec::new()).with_field("Location", &format!("{DAV}/dav/")));
         }
-        if origin == DAV { Ok(self.server.handle(request)) } else { Err(TransportError::Unreachable) }
+        if origin == self.origin { Ok(self.server.handle(request)) } else { Err(TransportError::Unreachable) }
     }
 }
 
@@ -100,6 +109,42 @@ fn a_linchange_search_finds_the_homes_the_mail_host_names() {
     assert_eq!(found.calendar_homes, vec![format!("{DAV}/dav/cal/owner/")]);
     assert_eq!(found.contact_homes.len(), 1);
     assert!(found.calendars >= 1 && found.address_books >= 1);
+}
+
+#[test]
+fn the_address_a_linchange_search_is_driven_by_is_the_mail_host_s_own() {
+    // The domain the search looks in is the machine that takes the mail, not the one written in
+    // the address: a Linchange account at `example.org` whose mail is taken by
+    // `mail.linchange.example.net` is searched at the latter.
+    assert_eq!(on_mail_host("noor@example.org", "Mail.Linchange.Example.net."), "noor@mail.linchange.example.net");
+    // Nothing the address holds can make the search ask for a host it wasn't given.
+    assert_eq!(on_mail_host("  <not an address>  ", "mail.example.org"), "notanaddress@mail.example.org");
+    assert_eq!(on_mail_host("@mail.example.org", "mail.example.org"), "user@mail.example.org");
+    assert_eq!(on_mail_host("x", "mail.example.org"), "x@mail.example.org");
+    assert_eq!(on_mail_host(&"a".repeat(200), "mail.example.org").split_once('@').map_or("", |(_, d)| d), "mail.example.org");
+}
+
+#[test]
+fn a_linchange_search_never_asks_the_domain_written_in_the_address() {
+    // The address says `example.org`, whose well-known address would redirect to the stand-in;
+    // the mail is taken by another machine, and that is the only one the search goes to.
+    const MX: &str = "https://mail.linchange.example.net";
+    let world = World::at(MX, "noor@example.org");
+    let on = on_mail_host("noor@example.org", "mail.linchange.example.net");
+    let ask = DavFindAsk {
+        email: &on,
+        mail_host: "mail.linchange.example.net",
+        username: "noor@example.org",
+        password: PASSWORD,
+        calendars: "",
+        contacts: "",
+        trusted: "",
+    };
+    let found = find_with(&ask, &world, &mut no_srv, &mut linchange_question("mail.linchange.example.net"), &|| false).unwrap();
+    assert_eq!(found.calendar_homes, vec![format!("{MX}/dav/cal/owner/")]);
+    assert_eq!(found.contact_homes.len(), 1);
+    let sent = world.log.lock().unwrap().clone();
+    assert!(!sent.is_empty() && sent.iter().all(|(origin, _)| origin == MX), "nothing went to the address's domain: {sent:?}");
 }
 
 #[test]

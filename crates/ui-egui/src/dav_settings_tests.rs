@@ -42,6 +42,27 @@ fn the_window_opens_only_while_the_feature_is_on_and_for_an_account_that_may_hav
 }
 
 #[test]
+fn an_exchange_account_is_not_offered_a_calendar_server_of_its_own() {
+    let (mut a, _) = app();
+    let ews = a
+        .execute(
+            "account.add",
+            json!({"email": "ada@corp.example", "kind": "exchange", "ews": {"url": "https://mail.corp.example/EWS/Exchange.asmx"}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(DavSettings::open(&a, ews).is_none(), "its calendars and contacts are the Exchange server's own");
+    // An account of calendars and address books alone is, of course.
+    let books = a
+        .execute("account.add", json!({"email": "cal@example.org", "kind": "dav", "dav": {"calendarHomes": [CAL]}}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(DavSettings::open(&a, books).is_some());
+}
+
+#[test]
 fn saving_keeps_what_was_typed_and_sends_nothing() {
     let (mut a, id) = app();
     let mut d = DavSettings::open(&a, id).unwrap();

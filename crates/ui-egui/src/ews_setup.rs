@@ -251,5 +251,9 @@ pub(crate) fn info_rows(app: &mut MailApp, ui: &mut egui::Ui, t: &crate::theme::
             }
         });
     }
+    // Its calendars, address books and to-dos are the Exchange server's own (#252): there is no
+    // calendar server to set up beside it, and File › Info's "Calendars and contacts from a
+    // server" is for an account that has one of its own.
+    line(ui, tl!("Calendars, contacts and tasks: from this Exchange server").to_string());
     ui.add_space(4.0);
 }

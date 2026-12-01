@@ -1,0 +1,1 @@
+| 2026-12-02 | patch | The Linchange search for calendars and address books is driven by the mail exchanger's own name, not the domain written in the address; an Exchange server account is kept out of the calendar-server settings |

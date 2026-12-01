@@ -3290,6 +3290,11 @@ msgid "Calendars you opened by address need your permission to be read: open one
 msgstr "Koledarji, ki ste jih odprli po naslovu, za branje potrebujejo vaše dovoljenje: enega znova odprite, da boste vprašani"
 
 #. interface
+#: crates/ui-egui/src/ews_setup.rs
+msgid "Calendars, contacts and tasks: from this Exchange server"
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/shared_calendars.rs
 #, fuzzy
 msgid "Calendars: allowed"
@@ -29015,9 +29020,8 @@ msgstr "ta račun nima mape Odpošlji"
 
 #. what a command says
 #: crates/engine/src/cmd/dav_account.rs
-#, fuzzy
-msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, and a shared mailbox follows its owner's"
-msgstr "ta račun nima lastnega strežnika koledarjev in stikov: račun Microsoft hrani koledarje prek Microsofta, nabiralnik v skupni rabi pa sledi svojemu lastniku"
+msgid "this account has no calendar and contacts server of its own: a Microsoft account keeps its calendars through Microsoft, an Exchange server account's are the Exchange server's own, and a shared mailbox follows its owner's"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/dav_sync.rs
