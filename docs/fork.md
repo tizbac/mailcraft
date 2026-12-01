@@ -1,6 +1,6 @@
 # This fork: what is ours on top of upstream
 
-> **Last reviewed:** 2026-12-01 · **Last updated:** 2026-11-27 · **Change:** minor
+> **Last reviewed:** 2026-12-02 · **Last updated:** 2026-11-27 · **Change:** minor
 
 MailCraft here is built from [UCS-Care-Group/mailcraft](https://github.com/UCS-Care-Group/mailcraft)
 and published from [tizbac/mailcraft](https://github.com/tizbac/mailcraft). Upstream is the base; this
@@ -66,6 +66,27 @@ engine holds it and asks the owner which copy to keep, exactly as for DAV
 (`sync.davConflicts`, `sync.davResolve`, `Prefs::dav_conflicts`), and an update the server refused
 is no longer taken as done (`directory::updated`).
 
+The same accounts' mail is the fork's own too: a page of changes is taken in whole rather than cut
+(`crates/ews/src/hierarchy.rs`, `crates/ews/src/run.rs`), a page of fifty thousand read states is
+parsed, a message of up to 200 MB comes down whole, an answer that couldn't be used says which way
+and is kept to look at, and a download that gave up on a message says why and asks again
+(`crates/engine/src/cmd/device_limits_tests.rs`, `crates/ui-egui/src/ews_mail.rs`,
+`docs/exchange-servers.md`).
+
+### Mail, files and the writer
+
+| Ours | Where |
+|---|---|
+| **Printing** a message (gap 15): `file.print` and the window's Print dialog | `crates/print`, `apps/mailcraft/src/print.rs`, `crates/ui-egui/src/print.rs`, `crates/engine/src/cmd/file_print_tests.rs` |
+| **Outlook `.msg` files**: Save Message As writes one, and one dropped on the window, double-clicked or imported is read | `crates/mime-model/src/msg.rs` and its tests, `crates/engine/src/cmd/file.rs` (`saveMessageFormat`) |
+| **Dragging a message or a file out of the window** to a folder | `apps/drag-out/` (`x11.rs`, `windows_drag.rs`) |
+| A **sent copy** by the address it was sent from, in a chosen folder, read or unread by choice, or kept at all (`file.options` `sentCopy`, `sentFolders`, `sentUnread`) | `crates/engine/src/cmd/sent_folder_tests.rs`, `crates/engine/src/session.rs` (`Prefs::sent_folder`), `crates/model/src/sync/drafts.rs` (`SendUp::sent_folder`) |
+| A **spreadsheet grid** copied from Excel kept as a table, and `insert.table` making one | `crates/model/src/rich.rs` (`PastedTable`), `crates/engine/src/cmd/format.rs` (`insert.table`), `crates/ui-egui/src/writing_tools_tests.rs`, `crates/ui-egui/src/compose/spreadsheet_tests.rs` |
+| A **table cell** selected, typed in, given its sides, and carrying a picture above its text | `crates/model/src/rich/table_text_tests.rs`, `crates/mime-model/src/rich/table_tests.rs`, `crates/ui-egui/src/compose/table.rs` |
+| An **HTML signature** pasted or brought back to rich text keeps its table and its pictures | `crates/engine/src/cmd/signature_tests.rs`, `crates/html` |
+| A **.pst** import's bodies going to the content folder as it is read, and the mbox import limits being settings | `crates/engine/src/import_pst.rs`, `crates/engine/src/cmd/file.rs` |
+| **Arch** and **MSI** packages, the latter built on Linux with Docker | `packaging/arch/`, `packaging/windows/docker/` |
+
 ### Interface texts
 
 The catalogues (`crates/i18n/po/`) are generated from this tree with `cargo xtask i18n`; after a
@@ -106,8 +127,10 @@ grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
 grep -q 'file.print' crates/engine/src/cmd/file.rs
 grep -q 'sentCopy' crates/engine/src/cmd/file.rs
 grep -q 'saveMessageFormat' crates/engine/src/cmd/file.rs
+grep -q 'insert.table' crates/engine/src/cmd/format.rs
+grep -q 'PastedTable' crates/model/src/rich.rs
 grep -n 'pub mod msg' crates/mime-model/src/lib.rs
-ls crates/print apps/drag-out packaging/arch
+ls crates/print apps/drag-out packaging/arch packaging/windows/docker
 ```
 
 Then the gates: `cargo xtask mobile` and `cargo xtask ci` (plus `recordPaparazziDebug` when a phone
