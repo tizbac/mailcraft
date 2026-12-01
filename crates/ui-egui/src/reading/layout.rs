@@ -929,16 +929,9 @@ fn text_from(cx: &mut Cx<'_>, block: &Block, x: f32, y: f32, width: f32, paper: 
             chars: u32::try_from(chars).unwrap_or(u32::MAX),
             join,
             lead,
-<<<<<<< HEAD
             spans: Arc::from(piece.as_slice()),
             halo,
-||||||| parent of 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
-        let item =
-            TextItem { job: Arc::new(job), anchor, links, paper: paper.fill, chars: u32::try_from(chars).unwrap_or(u32::MAX), join, lead, halo };
-=======
-            halo,
-            spans: Arc::from(piece.as_slice()),
->>>>>>> 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
+(tables: select and format a cell's text, and copy a message with its look)
         };
         cx.push_seg(Rect::from_min_size(pos2(x, y), vec2(width, height)), ItemKind::Text(item));
         cx.work += chars;
@@ -1016,15 +1009,9 @@ fn list_marker(cx: &mut Cx<'_>, marker: &Marker, depth: u8, y: f32, side: Hang, 
         chars: 0,
         join: Join::default(),
         lead: String::new(),
-<<<<<<< HEAD
         spans: Arc::from(Vec::<Span>::new()),
         halo,
-||||||| parent of 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
-    let number = TextItem { job: Arc::new(job), anchor: 0.0, links: Vec::new(), paper, chars: 0, join: Join::default(), lead: String::new(), halo };
-=======
-        halo,
-        spans: Arc::from([]),
->>>>>>> 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
+(tables: select and format a cell's text, and copy a message with its look)
     };
     cx.push(rect, ItemKind::Text(number));
 }

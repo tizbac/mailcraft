@@ -1405,7 +1405,6 @@ fn copy(app: &mut MailApp, p: &Value) -> Result<Value, String> {
         return Err(nothing());
     }
     let chars = text.chars().count();
-<<<<<<< HEAD
     let plain = for_clipboard(&text);
     // The look goes beside the text, for what it is pasted into (a signature, a message, a
     // document); a system that can't take HTML gets the text alone, as before.
@@ -1415,24 +1414,11 @@ fn copy(app: &mut MailApp, p: &Value) -> Result<Value, String> {
         _ if plain.is_empty() && picture.is_some() => return Err(tl!("This picture can't be copied").to_string()),
         _ if plain.is_empty() => return Err(nothing()),
         _ => ctx.copy_text(plain),
-||||||| parent of 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
-    ctx.copy_text(for_clipboard(&text));
-=======
-    let text = for_clipboard(&text);
-    // The HTML of the selection goes beside its text where the clipboard takes HTML, so that it
-    // keeps its formatting in another mail or a word processor; egui's clipboard takes text only.
-    let put = match (&app.services.clipboard, html) {
-        (Some(board), Some(html)) if !html.is_empty() => board.put(&html, &text),
-        _ => Err(String::new()),
-    };
-    if put.is_err() {
-        ctx.copy_text(text);
->>>>>>> 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
+(tables: select and format a cell's text, and copy a message with its look)
     }
     Ok(json!({"chars": chars}))
 }
 
-<<<<<<< HEAD
 /// What is selected in the body at `place` as HTML, with the look the message gave it
 /// ([`super::copy_html`]). `None` when there is none to keep: the selection is in the header, the
 /// body is not laid out to the end of it, or the text is plain.
@@ -1454,28 +1440,7 @@ fn selected_picture(ctx: &egui::Context, state: &PlaceState) -> Option<std::sync
         super::copy_html::lone_picture(laid, lo, hi)
     })
     .flatten()
-||||||| parent of 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
-=======
-/// What is selected at `place`, as plain text and, for a message's body, as HTML; `None` when it
-/// reaches the end of a body that is not laid out to its end yet.
-fn selected_with_html(ctx: &egui::Context, state: &PlaceState) -> Option<(String, Option<String>)> {
-    let Some(selection) = state.selection.as_ref() else { return Some((String::new(), None)) };
-    match selection.zone {
-        Zone::Header => {
-            let header = state.header.as_slice();
-            Some((range(header, selection).map(|(lo, hi)| copied(header, lo, hi)).unwrap_or_default(), None))
-        }
-        Zone::Body if !state.body_visible => Some((String::new(), None)),
-        Zone::Body => super::view::with_laid(ctx, state.place, state.message, |laid| {
-            if !laid.done && selection.anchor.max(selection.head).seg >= laid.count() {
-                return None;
-            }
-            let Some((lo, hi)) = range(laid, selection) else { return Some((String::new(), None)) };
-            Some((copied(laid, lo, hi), Some(copied_html(laid, lo, hi))))
-        })
-        .unwrap_or(Some((String::new(), None))),
-    }
->>>>>>> 0b6387155 (tables: select and format a cell's text, and copy a message with its look)
+(tables: select and format a cell's text, and copy a message with its look)
 }
 
 /// Select the whole body of the message that is read at a place.
