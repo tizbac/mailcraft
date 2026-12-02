@@ -37,6 +37,8 @@ use mailcraft_i18n::{Text, said};
 
 /// Most changes pushed in one run; the rest waits for the next one.
 const MAX_OPS: usize = 10_000;
+/// Most mailboxes one run makes for folders that only exist here; the rest wait for the next run.
+const MAX_MAKE_FOLDERS: usize = 1_000;
 /// Deepest a mailbox is made below one the server has.
 const MAX_LEVELS: usize = 32;
 /// Most messages with a placed message's `Message-ID` that are looked at to find its copy.
@@ -69,10 +71,11 @@ pub(crate) fn push(run: &mut Run, imap: &mut Imap<Stream<'_>>, mailboxes: &[Mail
         personal_delimiter: None,
         // What the list's piece said already (#2036): neither worked out nor said again.
         destinations: made.destinations.into_iter().map(|(folder, there)| (folder, Some(there))).collect(),
+        made: HashSet::new(),
         arrived: Arrived::new(),
         searching: None,
     };
-    if ops.iter().any(|op| !matches!(op, RemoteOp::Flags { .. })) || !request.places.is_empty() {
+    if ops.iter().any(|op| !matches!(op, RemoteOp::Flags { .. })) || !request.places.is_empty() || !request.make_folders.is_empty() {
         // Asked now: what a server can do is often only told once it knows who is asking.
         match imap.capabilities() {
             Ok(capabilities) => {
@@ -99,6 +102,18 @@ pub(crate) fn push(run: &mut Run, imap: &mut Imap<Stream<'_>>, mailboxes: &[Mail
                 run.out.problem(because(said!("Couldn't bring the server up to date"), &e.into()));
                 return None;
             }
+        }
+    }
+    // A folder the owner made here has a mailbox of its own before its mail is moved into it.
+    if !request.make_folders.is_empty() && !run.cancelled() {
+        if !push.make(imap, &mut run.out) {
+            return None;
+        }
+        if run.out.has_news() || !run.out.errors.is_empty() {
+            run.hand_over_in(imap, SyncStep::new(SyncStage::Updating, "", 0, 0));
+        }
+        if run.cancelled() {
+            return None;
         }
     }
     // One mailbox after the other, in the order they are first spoken of.
@@ -223,6 +238,8 @@ struct Push<'a> {
     /// The destination worked out for each local folder; `None` for one that can't be had (the
     /// reason was reported once).
     destinations: HashMap<Id, Option<Destination>>,
+    /// The mailboxes this run made, so one isn't asked for twice.
+    made: HashSet<String>,
     arrived: Arrived,
     /// The destination open to be looked in for copies put there before ([`Push::copies`]): its
     /// name as the server writes it, and the `UIDVALIDITY` it was opened with.
@@ -252,6 +269,67 @@ fn has(flags: &[String], flag: &str) -> bool {
 }
 
 impl<'a> Push<'a> {
+    /// Make the mailboxes for the folders that only exist here, the shallowest first, so that a
+    /// folder the owner made is on the server before its mail is moved into it. What the server
+    /// took is noted (`created`), and a move into it in the same run goes to the mailbox just
+    /// made rather than asking for it again. What it wouldn't is said, and the folder stays only
+    /// here. Returns whether the connection is still good.
+    fn make(&mut self, imap: &mut Imap<Stream<'_>>, result: &mut SyncResult) -> bool {
+        for ask in self.request.make_folders.iter().take(MAX_MAKE_FOLDERS) {
+            let (raw, remote) = match self.name_below(&ask.to, &ask.create) {
+                Ok(name) => name,
+                Err((line, alive)) => {
+                    result.problem(line);
+                    if !alive {
+                        return false;
+                    }
+                    continue;
+                }
+            };
+            if self.made.contains(&raw) {
+                // Made a moment ago for the folder this one is inside: it is this one's mailbox.
+                result.created.push(Created { folder: ask.folder, remote: remote.clone() });
+                self.destinations.insert(ask.folder, Some(Destination { raw, remote }));
+                continue;
+            }
+            if let Some(there) = self.already_there(&raw, &remote, ask.folder) {
+                match there {
+                    Ok(destination) => {
+                        // Made meanwhile by another program: it is the folder's mailbox.
+                        result.created.push(Created { folder: ask.folder, remote: destination.remote.clone() });
+                        self.destinations.insert(ask.folder, Some(destination));
+                    }
+                    Err((line, alive)) => {
+                        result.problem(line);
+                        if !alive {
+                            return false;
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Err(e) = imap.create(&raw) {
+                let e = NetError::from(e);
+                result.problem(because(said!("Couldn't make the folder \"{name}\" on the server", name = shown(&remote)), &e));
+                if e.is_fatal() {
+                    return false;
+                }
+                continue;
+            }
+            self.made.insert(raw.clone());
+            result.created.push(Created { folder: ask.folder, remote: remote.clone() });
+            // So that mail moved into it in this same run goes where it was just made.
+            self.destinations.insert(ask.folder, Some(Destination { raw: raw.clone(), remote: remote.clone() }));
+            // So that other mail programs list it too. A server that keeps no such list loses nothing.
+            if let Err(e) = imap.subscribe(&raw)
+                && NetError::from(e.clone()).is_fatal()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Make the changes `ops` ask for in the mailbox known here as `remote`. Returns whether the
     /// connection is still good for the next mailbox.
     fn mailbox(&mut self, imap: &mut Imap<Stream<'_>>, remote: &str, ops: &[&RemoteOp], result: &mut SyncResult) -> bool {

@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | Gap 2: a folder made in an IMAP account is made on its server with the next Send/Receive, beside the Inbox when it is at the account's top level; renames, moves and deletes of folders still don't go over IMAP |

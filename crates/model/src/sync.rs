@@ -155,6 +155,11 @@ pub struct SyncRequest {
     /// has for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<RemoteOp>,
+    /// Folders made here that the server has yet to have, each to be made before anything is
+    /// moved: a folder the owner made gets its own mailbox, not only when a message goes into
+    /// it. The shallowest first, so a parent is made before a folder inside it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub make_folders: Vec<MakeFolder>,
     /// Messages to put on the server, moved or copied into the account's folders from another
     /// account or from this computer (#451); after `ops`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -181,6 +186,22 @@ pub struct GmailMove {
     pub id: u64,
     /// The category it goes to.
     pub category: crate::GmailCategory,
+}
+
+/// A folder made here that the server has yet to have ([`SyncRequest::make_folders`]): the
+/// names `create` below `to`, the server path of the nearest folder above it that the server
+/// has (empty: the top level). The same shape as [`RemoteOp::Move`]'s destination, for a folder
+/// with no message in it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MakeFolder {
+    /// The folder here to give a mailbox.
+    pub folder: Id,
+    /// The server path of the nearest folder above it the server has; empty for the top level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// The names of the mailboxes to make below `to`, outermost first.
+    pub create: Vec<String>,
 }
 
 /// A message to put in one of the server's mailboxes ([`SyncRequest::places`]).
@@ -221,6 +242,7 @@ impl std::fmt::Debug for SyncRequest {
             .field("folders", &self.folders.len())
             .field("outbox", &self.outbox.len())
             .field("ops", &self.ops.len())
+            .field("make_folders", &self.make_folders.len())
             .field("places", &self.places.len())
             .field("gmail_moves", &self.gmail_moves.len())
             .finish()

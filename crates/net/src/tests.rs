@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mailcraft_model::sync::{
-    Created, Deleted, FlagsPushed, FolderState, Moved, RemoteFlags, RemoteOp, SyncPhase, SyncRequest, SyncResult, SyncStage,
+    Created, Deleted, FlagsPushed, FolderState, MakeFolder, Moved, RemoteFlags, RemoteOp, SyncPhase, SyncRequest, SyncResult, SyncStage,
 };
 use mailcraft_model::{Account, AccountKind, Address, FlagStatus, FolderKind, Id, Message, OAuth, OAuthProvider, Security, Server};
 use mailcraft_proto::ProtoError;
@@ -1300,6 +1300,86 @@ fn a_folder_that_only_exists_here_gets_its_mailbox_first() {
     assert_eq!(result.errors, Vec::<String>::new());
     assert_eq!(result.created, [Created { folder: 500, remote: "Projects.v1_2".into() }]);
     assert_eq!(server_uids(&imap, "Projects.v1_2"), [1]);
+}
+
+#[test]
+fn a_folder_made_here_gets_its_mailbox_before_its_mail_does() {
+    let imap = two_way(true, true);
+    let mut folders = synced_folders(&imap);
+    folders.extend([
+        FolderState { id: 900, ..Default::default() },
+        FolderState { id: 901, ..Default::default() },
+        FolderState { id: 902, ..Default::default() },
+    ]);
+    let make = |folder, to: &str, names: &[&str]| MakeFolder { folder, to: to.into(), create: names.iter().map(|n| n.to_string()).collect() };
+    // Beside the Inbox at the account's top level; inside a folder the server has; and inside one
+    // made in the same run, which is asked for first.
+    let mut only = pushing(&imap, &folders, Vec::new());
+    only.push_only = true;
+    only.make_folders = vec![make(900, "", &["Receipts"]), make(901, "INBOX", &["Apollo"]), make(902, "", &["Receipts", "2026"])];
+    let result = sync(&only);
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(
+        result.created,
+        [
+            Created { folder: 900, remote: "Receipts".into() },
+            Created { folder: 901, remote: "INBOX/Apollo".into() },
+            Created { folder: 902, remote: "Receipts/2026".into() }
+        ]
+    );
+    assert_eq!(
+        changes(&imap),
+        [
+            "CREATE \"Receipts\"",
+            "SUBSCRIBE \"Receipts\"",
+            "CREATE \"INBOX/Apollo\"",
+            "SUBSCRIBE \"INBOX/Apollo\"",
+            "CREATE \"Receipts/2026\"",
+            "SUBSCRIBE \"Receipts/2026\"",
+        ]
+    );
+    assert_eq!(imap.world().subscribed, ["Receipts", "INBOX/Apollo", "Receipts/2026"]);
+    // The next run has nothing to make: each folder follows a mailbox now.
+    let folders = applied(&folders, &result);
+    let again = sync(&pushing(&imap, &folders, Vec::new()));
+    assert_eq!((again.errors.len(), again.created.len(), changes(&imap).len()), (0, 0, 6));
+}
+
+#[test]
+fn a_folder_made_and_used_in_one_run_is_made_once() {
+    let imap = two_way(true, true);
+    let mut folders = without(synced_folders(&imap), "INBOX", &[1]);
+    folders.push(FolderState { id: 900, ..Default::default() });
+    let mut req = pushing(&imap, &folders, vec![moving(901, "INBOX", 1, "", 900)]);
+    req.make_folders = vec![MakeFolder { folder: 900, to: String::new(), create: vec!["New".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(result.created, [Created { folder: 900, remote: "New".into() }]);
+    assert_eq!(result.moved, [moved(901, "INBOX", 1, 900, 1, 907)]);
+    assert_eq!((sent(&imap, "CREATE"), server_uids(&imap, "New")), (1, vec![1]));
+}
+
+#[test]
+fn a_folder_name_the_server_has_for_another_folder_is_said_and_not_made() {
+    let imap = two_way(true, true);
+    let mut folders = synced_folders(&imap);
+    folders.push(FolderState { id: 900, ..Default::default() });
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.make_folders = vec![MakeFolder { folder: 900, to: String::new(), create: vec!["Projects".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors, ["Couldn't make the folder \"Projects\" on the server: it has another folder of that name"]);
+    assert!(result.created.is_empty() && changes(&imap).is_empty(), "nothing was made");
+
+    // A server that won't make one says so, and the folder stays only here.
+    let imap = two_way(true, true);
+    let mut folders = synced_folders(&imap);
+    folders.push(FolderState { id: 900, ..Default::default() });
+    imap.world().refuse = vec!["CREATE".into()];
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.make_folders = vec![MakeFolder { folder: 900, to: String::new(), create: vec!["New".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors, ["Couldn't make the folder \"New\" on the server: the server said: [SERVERBUG] that can't be done"]);
+    assert!(result.created.is_empty() && sent(&imap, "CREATE") == 1);
 }
 
 #[test]

@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use mailcraft_model::gmail::MAX_GMAIL_REFUSALS;
 use mailcraft_model::provider::Via;
 use mailcraft_model::sync::{
-    Deleted, FlagsPushed, FolderDelta, FolderState, GmailMove, ImapPlace, MAX_FAILING, MAX_GMAIL_MOVES, MAX_PLACES, MAX_TRIES, Moved, PLACE_BYTES,
-    Placed, RemoteFlags, RemoteOp, SyncRequest, SyncResult, SyncStage, summary_line_in,
+    Deleted, FlagsPushed, FolderDelta, FolderState, GmailMove, ImapPlace, MAX_FAILING, MAX_GMAIL_MOVES, MAX_PLACES, MAX_TRIES, MakeFolder, Moved,
+    PLACE_BYTES, Placed, RemoteFlags, RemoteOp, SyncRequest, SyncResult, SyncStage, summary_line_in,
 };
 use mailcraft_model::{
     Account, AccountKind, Directory, EwsServer, FlagStatus, Folder, FolderKind, Id, JmapServer, MailIdentity, Mailbox, Message, OAuth, OAuthProvider,
@@ -1300,6 +1300,7 @@ pub fn sync_request(s: &Session, account: Id) -> Result<SyncRequest, CmdError> {
         .collect();
     let (ops, _) = remote_ops(s, account, MAX_OPS);
     let (places, _) = place_ops(s, account, MAX_PLACES);
+    let folders_to_make = make_folders(&s.mailbox, account);
     // What is sent goes whole: the files a message keeps on disk are read for it.
     // (Never one kept as Encrypted bytes: it holds a note where its text was, #30 part 7.)
     let outbox = s
@@ -1317,6 +1318,7 @@ pub fn sync_request(s: &Session, account: Id) -> Result<SyncRequest, CmdError> {
         sent_unread: s.prefs.sent_unread,
         sent_no_copy: !s.prefs.sent_copy,
         ops,
+        make_folders: folders_to_make,
         places,
         gmail_moves,
         ..Default::default()
@@ -1466,6 +1468,16 @@ pub fn unpushed(s: &Session, account: Id) -> usize {
     remote_ops(s, account, 0).1 + place_ops(s, account, 0).1
 }
 
+/// How many folders of `account` only exist here and its IMAP server is yet to be given, so that
+/// a run of its own is due for them ([`RoundDriver::pushes_due`]). A Microsoft, Exchange or JMAP
+/// account's folders go up with its own kind of run; a local one has no server.
+pub fn folders_to_make(s: &Session, account: Id) -> usize {
+    match s.mailbox.account(account).map(|a| a.kind) {
+        Some(AccountKind::Imap) => make_folders(&s.mailbox, account).len(),
+        _ => 0,
+    }
+}
+
 /// How many originals of messages moved out of `account` wait on its server for their message to
 /// be safe where it is now (#451). [`unpushed`] counts one only from then on, as a deletion; one
 /// that would never go (its message has left for an account that keeps no copy) isn't counted.
@@ -1510,6 +1522,58 @@ fn destination(mb: &Mailbox, folder: &Folder) -> (String, Vec<String>) {
     }
     create.reverse();
     (String::new(), create)
+}
+
+/// Most folders one run asks the server for; the rest wait for the next run.
+const MAX_MAKE_FOLDERS: usize = 1_000;
+
+/// Whether `folder` has a place on the server to be made now: every folder above it that the
+/// server doesn't have yet is one made here too, and is asked for with it. A folder inside one
+/// of the account's own that its server has yet to have (its Archive, before the first run) is
+/// left to the move that puts mail in it, as before: where it would go on the server isn't
+/// known yet.
+fn can_make(mb: &Mailbox, account: Id, folder: &Folder) -> bool {
+    let mut at = folder.parent.and_then(|p| mb.folder(p));
+    // A tree that loops must not be followed for ever.
+    for _ in 0..MAX_LEVELS {
+        let Some(p) = at else { return true };
+        if p.account != account {
+            return false;
+        }
+        if !p.remote.is_empty() {
+            return true;
+        }
+        if p.kind != FolderKind::Custom {
+            return false;
+        }
+        at = p.parent.and_then(|q| mb.folder(q));
+    }
+    false
+}
+
+/// The folders of `account` that only exist here and its server is yet to have: the ones the
+/// owner made, each with the place its mailbox is to be made — below the nearest folder above it
+/// the server has, or at the account's top level, beside its Inbox. The account's own Inbox,
+/// Drafts, Sent Items, Deleted Items, Junk and Archive are not asked for: those come from the
+/// server's list, or are made when mail first goes into them; the Outbox is no place on a server.
+/// A folder is asked for before the ones inside it, since a mailbox is made below one the server
+/// has.
+fn make_folders(mb: &Mailbox, account: Id) -> Vec<MakeFolder> {
+    let mut out: Vec<MakeFolder> = mb
+        .folders
+        .iter()
+        .filter(|f| f.account == account && f.remote.is_empty() && f.kind == FolderKind::Custom && !f.holds_only && can_make(mb, account, f))
+        .map(|f| {
+            let (to, create) = destination(mb, f);
+            MakeFolder { folder: f.id, to, create }
+        })
+        .filter(|m| !m.create.is_empty())
+        .collect();
+    // The shallowest first: a parent before the folder inside it. Beside that, by id, so the
+    // same mailbox always asks in the same order.
+    out.sort_by_key(|m| (m.create.len(), m.folder));
+    out.truncate(MAX_MAKE_FOLDERS);
+    out
 }
 
 /// The changes made in `account` that its server hasn't heard of: the moves and deletions in
