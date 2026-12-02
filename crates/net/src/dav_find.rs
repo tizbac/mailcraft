@@ -187,7 +187,16 @@ pub fn find_linchange_homes(email: &str, mail_host: &str, password: &str) -> Opt
     }
     let mut question = linchange_question(&host);
     for on in tries {
-        let ask = DavFindAsk { email: &on, mail_host: &host, username: &address, password, calendars: "", contacts: "", trusted: "" };
+        let ask = DavFindAsk {
+            email: &on,
+            mail_host: &host,
+            username: &address,
+            password,
+            calendars: "",
+            contacts: "",
+            trusted: "",
+            password_for: None,
+        };
         if let Ok(found) = find(&ask, &mut question, &|| false)
             && (!found.calendar_homes.is_empty() || !found.contact_homes.is_empty())
         {

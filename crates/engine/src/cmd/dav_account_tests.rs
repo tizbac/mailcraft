@@ -228,6 +228,8 @@ fn an_exchange_server_accounts_servers_always_have_their_own_password() {
     s.mailbox.account_mut(id).unwrap().kind = AccountKind::Exchange;
     s.run("account.davSet", &json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"], "separatePassword": false})).unwrap();
     assert!(s.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
+}
+
 #[test]
 fn a_mail_account_that_loses_its_mail_servers_keeps_its_calendars_and_contacts() {
     let (mut s, id) = session();

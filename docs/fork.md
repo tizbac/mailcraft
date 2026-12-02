@@ -48,6 +48,8 @@ File › Info › Calendars and Contacts with Find) are the base. This fork adds
 | **A new account of calendars and address books alone** is added from File › Info (Add Calendars and Contacts Account…, e.g. Nextcloud): its name may be any name (not only an address), its user name and password, Find or typed addresses, and no mail | `crates/ui-egui/src/dav_settings.rs` (`DavSettings::adding`, `save`), `backstage.rs` (the tile), `dialogs.rs` (`davSettings` with `add`) |
 | **Conflicts never overwrite the server's copy**: a change made here on a version the server has changed since is held, and File › Info › Calendars and Contacts asks which copy to keep ("Keep Mine" / "Keep the Server's"); a setting keeps both instead (the server's read, what changed here made as a copy of its own). The same holds for an Exchange server account (`ChangeKey` + `NeverOverwrite`, `directory::updated`) | `crates/engine/src/cmd/dav_sync.rs` (`take_updated`, `keep_both`, `sync.davConflicts`, `sync.davResolve`), `crates/ews/src/{directory_run.rs,directory.rs}` (`is_conflict`, `updated`, `ChangeKey`), `Prefs::dav_conflicts` (`file.options` `davConflicts`), `crates/ui-egui/src/dav_settings.rs` |
 | A repeating appointment on a calendar server is made, changed and deleted as a whole, its rule included, and a meeting made there goes up with who is invited (the server schedules it) once the owner says `send` | `crates/engine/src/cmd/remote.rs` (`dav_changeable`), `crates/engine/src/cmd/dav_sync.rs` (`also_changed`), `crates/engine/src/cmd/calendar.rs` (`create`) |
+| **Look Again** on an invitation asks the account's own calendar server or Exchange server, not only Microsoft: the reading pane starts a read of that server straight away | `crates/ui-egui/src/dav_job.rs` (`dav_ask_now`, `ask_now`, `job_around`), `crates/ui-egui/src/ews_calendar.rs` (`ews_calendar_around`), `crates/engine/src/cmd/calendar/invitation.rs` (`lookAgain` on a server's calendar) |
+| An invitation whose calendar is a calendar **server's** is answered by making the meeting there, since that kind of server never does it itself; the meeting is marked as the organizer's, so its cancellation calls it off, and a calendar the server won't take new events into is refused | `crates/engine/src/cmd/calendar/invitation.rs` (`dav_calendar`, `on_server`, `remove_cancelled`), `crates/engine/src/cmd/remote.rs` (`dav_addable`, `writable_for_new`, `note_created`), `crates/engine/src/cmd/calendar/invitation_tests.rs` |
 | **One day of a series** is changed or skipped in the series' own document: a `VEVENT` of the series' `UID` with a `RECURRENCE-ID` of the day's original start, or an `EXDATE` on the master; every other line of the document is kept | `crates/ical/src/patch_occurrence.rs`, `crates/engine/src/cmd/dav_sync.rs` (`updates`, `take_updated`) |
 
 Writes are conditional throughout (`If-Match` on a change or a deletion, `If-None-Match: *` on a
@@ -79,9 +81,8 @@ and is kept to look at, and a download that gave up on a message says why and as
 
 | Ours | Where |
 |---|---|
-| **Printing** a message (gap 15): `file.print` and the window's Print dialog | `crates/print`, `apps/mailcraft/src/print.rs`, `crates/ui-egui/src/print.rs`, `crates/engine/src/cmd/file_print_tests.rs` |
 | **Outlook `.msg` files**: Save Message As writes one, and one dropped on the window, double-clicked or imported is read | `crates/mime-model/src/msg.rs` and its tests, `crates/engine/src/cmd/file.rs` (`saveMessageFormat`) |
-| **Dragging a message or a file out of the window** to a folder | `apps/drag-out/` (`wayland.rs`, `x11.rs`, `windows_drag.rs`) |
+| **Dragging a message or a file out of the window** to a folder, with an icon the compositor draws beside the pointer | `apps/drag-out/` (`wayland.rs`, `x11.rs`, `windows_drag.rs`) — the Wayland drag is this tree's own, so no third-party drag crate is needed |
 | A **sent copy** by the address it was sent from, in a chosen folder, read or unread by choice, or kept at all (`file.options` `sentCopy`, `sentFolders`, `sentUnread`) | `crates/engine/src/cmd/sent_folder_tests.rs`, `crates/engine/src/session.rs` (`Prefs::sent_folder`), `crates/model/src/sync/drafts.rs` (`SendUp::sent_folder`) |
 | A **spreadsheet grid** copied from Excel kept as a table, and `insert.table` making one | `crates/model/src/rich.rs` (`PastedTable`), `crates/engine/src/cmd/format.rs` (`insert.table`), `crates/ui-egui/src/writing_tools_tests.rs`, `crates/ui-egui/src/compose/spreadsheet_tests.rs` |
 | A **table cell** selected, typed in, given its sides, and carrying a picture above its text | `crates/model/src/rich/table_text_tests.rs`, `crates/mime-model/src/rich/table_tests.rs`, `crates/ui-egui/src/compose/table.rs` |
@@ -103,11 +104,15 @@ the fork's commits are dropped on the rebase. What is dropped each time:
 |---|---|
 | "outgoing mail can be signed (#30 parts 4–5)" and the tidy-up that followed it | Upstream's #30: signing and opening Encrypted mail — `crates/openpgp`, `crates/smime`, `crates/mime/src/signing.rs`, `crates/engine/src/cmd/signing.rs`, `crates/ui-egui/src/digital_signatures.rs`, `apps/mailcraft/src/signing.rs` with its `key_holders/`, and the reading pane's signature bar. The fork keeps no signing code of its own. |
 | The fork's #209 D7 commits about a calendar server's own password — asking it, remembering it once a server took it, reading it back where it is used, a refusal taking only what was refused, and a refused remembered password asked for again | Upstream's own D7, with the same files: `crates/ui-egui/src/dav_password_ask.rs`, `crates/ui-egui/src/dav_secret_read.rs` and their tests. The fork keeps only what is on top of it: the host's search (`crates/net/src/dav_find.rs`) and the Linchange homes found at sign-in. |
+| The fork's own printing of a message (gap 15): `file.print` handing the window printable text, and `apps/mailcraft/src/print.rs` and `crates/ui-egui/src/print.rs` putting it on the printer the owner chose | Upstream's #32: `crates/print` (`mailcraft-print`), `file.print` and `file.saveAsPdf` in `crates/engine/src/cmd/file.rs`, `crates/ui-egui/src/printing.rs` and `apps/mailcraft/src/printers.rs`. The `craft-print` dependency and its `deny.toml` exclusions went with it. |
+| The fork's #209 D7 Calendars and Contacts window and its Find — the settings pane, the password field before an address is known, the host's search, keeping every home, stopping a closed search at once, the trusted certificate | Upstream's own #1971 D7: `crates/ui-egui/src/dav_settings.rs` and its tests, `crates/net/src/dav_find.rs` and its tests, `crates/ui-egui/src/dav_find.rs`. What the fork keeps on top of it is what upstream doesn't have: adding an account of calendars and address books alone, the status line saying how the last read went, and the search driven by the account's mail exchanger. |
+| "the writer's own message type in its property tests" | Upstream's own `crates/mime` property tests already say the same; the commit was dropped as already upstream. |
+| `limn-dnd`, the crate the fork used for dragging a file out on Wayland | The fork's own `apps/drag-out/src/wayland.rs` now does it, on the window's own `wl_display`, with the press serial and an icon drawn in code — the thing `limn-dnd` could not do (a drag with no icon is invisible once the pointer leaves the window). |
 
 Everything else the fork carries is still its own: upstream has no CalDAV/CardDAV writes, no
 `crates/net/src/dav_contacts.rs` or `dav_find.rs`, no `crates/ical/src/patch_occurrence.rs`, no
-Exchange server calendars, address books and to-dos, no IMAP accounts on the phone, no printing, no
-`.msg` writing, no dragging a message out of the window, and no Arch or MSI packaging.
+Exchange server calendars, address books and to-dos, no IMAP accounts on the phone, no `.msg`
+writing, no dragging a message out of the window, and no Arch or MSI packaging.
 
 ## Checklist after a rebase
 
@@ -134,7 +139,13 @@ grep -q 'saveMessageFormat' crates/engine/src/cmd/file.rs
 grep -q 'insert.table' crates/engine/src/cmd/format.rs
 grep -q 'PastedTable' crates/model/src/rich.rs
 grep -n 'pub mod msg' crates/mime-model/src/lib.rs
+grep -q 'fn dav_ask_now' crates/ui-egui/src/dav_job.rs
+grep -q 'fn ews_calendar_around' crates/ui-egui/src/ews_calendar.rs
+grep -q 'fn dav_addable' crates/engine/src/cmd/remote.rs
+grep -q 'fn writable_for_new' crates/engine/src/cmd/remote.rs
 ls crates/print apps/drag-out packaging/arch packaging/windows/docker
+ls apps/drag-out/src/wayland.rs
+! grep -q 'craft-print' Cargo.lock
 ```
 
 Then the gates: `cargo xtask mobile` and `cargo xtask ci` (plus `recordPaparazziDebug` when a phone

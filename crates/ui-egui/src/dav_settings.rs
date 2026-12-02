@@ -172,14 +172,6 @@ impl DavSettings {
         })
     }
 
-    /// The password Find signs in with: the one typed when the servers have their own, else the
-    /// account's mail password as the window has it. `None` when there is none yet.
-    pub(crate) fn find_password(&self, app: &MailApp) -> Option<String> {
-        if self.separate {
-            return (!self.password.is_empty()).then(|| self.password.clone());
-        }
-    }
-
     /// A password typed for one origin isn't kept for another: once the address names another
     /// server, the field is emptied for that server's own.
     pub(crate) fn drop_password_of_another_origin(&mut self) {
@@ -353,7 +345,6 @@ impl DavSettings {
             typed => vec![typed.to_string()],
         };
         let (calendar_homes, contact_homes) = (homes(&self.calendars, &self.calendar_homes), homes(&self.contacts, &self.contact_homes));
-        let (calendar_homes, contact_homes) = (homes(&self.calendars, &self.calendar_homes), homes(&self.contacts, &self.contact_homes));
         // A new account of calendars and address books alone (no mail) is made first, and its
         // servers always have a password of their own, held for each origin they name.
         if self.adding {
@@ -441,8 +432,7 @@ impl DavSettings {
                 return false;
             }
         }
-            app.dav.trouble.remove(&self.account);
-        }
+        app.dav.trouble.remove(&self.account);
         // (The settings are new: the job may look at once, and what the last one said of the old
         // ones is not theirs.)
         app.dav.shown.remove(&self.account);

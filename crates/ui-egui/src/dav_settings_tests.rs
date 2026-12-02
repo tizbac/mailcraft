@@ -691,7 +691,7 @@ fn a_job_back_after_the_rule_changed_holds_nothing() {
     let (account, email, server, generation) = asked.lock().unwrap().clone().expect("a job went");
     a.execute("account.davSet", json!({"id": id, "separatePassword": false})).unwrap();
     let download = mailcraft_model::DavDownload { account, email, server, generation, signed_in: vec![CAL.into()], ..Default::default() };
-    answer.send(crate::dav_job::DavDone { download }).unwrap();
+    answer.send(crate::dav_job::DavDone { download, contacts: None, uploaded: None }).unwrap();
     a.dav_tick();
     a.dav_tick();
     assert!(a.dav_passwords.is_empty(), "not held again");
@@ -773,6 +773,8 @@ fn a_read_under_way_when_turned_off_brings_nothing() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert!(!a.secret_cache.contains_key(&key));
+}
+
 #[test]
 fn a_new_account_of_calendars_and_contacts_alone_is_added_with_its_servers() {
     let (mut a, _) = app();

@@ -45,12 +45,6 @@ mod dav_find_flow;
 mod decrypting;
 #[cfg(test)]
 mod decrypting_tests;
-mod dav_find;
-#[cfg(test)]
-mod dav_find_flow;
-mod decrypting;
-#[cfg(test)]
-mod decrypting_tests;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
 mod desktop_icons;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]

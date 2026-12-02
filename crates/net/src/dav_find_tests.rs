@@ -139,6 +139,7 @@ fn a_linchange_search_never_asks_the_domain_written_in_the_address() {
         calendars: "",
         contacts: "",
         trusted: "",
+        password_for: None,
     };
     let found = find_with(&ask, &world, &mut no_srv, &mut linchange_question("mail.linchange.example.net"), &|| false).unwrap();
     assert_eq!(found.calendar_homes, vec![format!("{MX}/dav/cal/owner/")]);
