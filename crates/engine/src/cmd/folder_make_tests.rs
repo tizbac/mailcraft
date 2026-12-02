@@ -90,7 +90,7 @@ fn a_folder_made_here_is_asked_of_the_server() {
 
 #[test]
 fn the_server_s_own_folders_and_the_outbox_are_not_asked_for() {
-    let (mut s, a, _) = setup();
+    let (s, a, _) = setup();
     for kind in [FolderKind::Drafts, FolderKind::Sent, FolderKind::Deleted, FolderKind::Junk, FolderKind::Outbox] {
         let id = s.mailbox.folder_of_kind(a, kind).unwrap();
         assert!(s.mailbox.folder(id).unwrap().remote.is_empty(), "{kind:?} has no mailbox yet");
