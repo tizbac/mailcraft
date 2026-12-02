@@ -4418,6 +4418,11 @@ msgid "Confirm servers"
 msgstr "Potvrdit servery"
 
 #. interface
+#: crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs
+msgid "Confirm this mailbox's servers first."
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/account_setup.rs crates/ui-egui/src/account_setup/exchange.rs crates/ui-egui/src/calendar_view.rs
 #, fuzzy
 msgid "Connect"
@@ -17309,6 +17314,11 @@ msgstr "Odeslat/přijmout server kalendářů a kontaktů"
 msgid "Send/Receive Progress"
 msgstr "Průběh Odeslat/přijmout"
 
+#. interface
+#: crates/ui-egui/src/ews_calendar.rs
+msgid "Send/Receive asks for the Exchange server's password first."
+msgstr ""
+
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountsHub.kt
 #, fuzzy
@@ -19691,6 +19701,11 @@ msgid "The GNOME account is unavailable."
 msgstr "Účet GNOME je nedostupný."
 
 #. interface
+#: crates/ui-egui/src/ews_calendar.rs
+msgid "The Exchange server's sign-in needs your attention: File › Info."
+msgstr ""
+
+#. interface
 #: crates/ui-egui/src/account_setup.rs
 msgid "The Linchange approval didn't finish"
 msgstr ""
@@ -19962,6 +19977,11 @@ msgstr ""
 msgid "The calendar \"{name}\" only shows when its owner is busy: this account can't change it."
 msgstr "Kalendář „{name}“ ukazuje jen, kdy je vlastník zaneprázdněn: tento účet ho nemůže měnit."
 
+#. interface
+#: crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs
+msgid "The calendar can't be asked right now."
+msgstr ""
+
 #. what a command says
 #: crates/engine/src/sync_driver/calendar_plan.rs
 #, fuzzy
@@ -20023,7 +20043,7 @@ msgid "The calendar couldn't be taken in: {error}"
 msgstr "Kalendář nešlo převzít: {error}"
 
 #. interface
-#: crates/ui-egui/src/calendar_sync.rs crates/ui-egui/src/lib.rs
+#: crates/ui-egui/src/calendar_sync.rs crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs crates/ui-egui/src/lib.rs
 #, fuzzy
 msgid "The calendar is being updated already."
 msgstr "Kalendář se už aktualizuje."
@@ -20093,6 +20113,11 @@ msgstr ""
 "Kalendář uživatele {name} je teď ve vašem seznamu kalendářů, protože byl s vámi sdílen a přijali jste ho. Otevřeli jste ho také podle adresy, takže je tam dvakrát.\n"
 "\n"
 "Odebrat kopii otevřenou podle adresy? Druhá zůstane a na serveru se nic nezmění."
+
+#. interface
+#: crates/ui-egui/src/dav_job.rs
+msgid "The calendar server can't be asked right now."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/dav_job.rs
@@ -22167,6 +22192,11 @@ msgstr "Tento účet neodesílá poštu z MailCraftu, takže se nemůže odhlás
 msgid "This account doesn't sign in with Microsoft"
 msgstr "Tento účet se nepřihlašuje přes Microsoft"
 
+#. interface
+#: crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs
+msgid "This account has no calendar on a server."
+msgstr ""
+
 #. what a command says
 #: crates/engine/src/cmd/calendar/invitation.rs
 #, fuzzy
@@ -22202,6 +22232,11 @@ msgstr "Tento účet už v poštovní schránce není."
 #, fuzzy
 msgid "This account is not linked to GNOME."
 msgstr "Tento účet není propojen s GNOME."
+
+#. interface
+#: crates/ui-egui/src/calendar_sync.rs crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs
+msgid "This account isn't in this mailbox."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/category_sync.rs
@@ -22262,6 +22297,11 @@ msgstr "Tento účet byl odebrán, zatímco bylo otevřené přihlášení přes
 #, fuzzy
 msgid "This account's Favorites come from Outlook and are changed there (File › Options can show the ones kept in MailCraft instead)"
 msgstr "Oblíbené tohoto účtu pocházejí z Outlooku a mění se tam (Soubor › Možnosti může místo nich zobrazit ty uložené v MailCraftu)"
+
+#. interface
+#: crates/ui-egui/src/ews_calendar.rs
+msgid "This account's calendar can't be asked right now."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/calendar_sync.rs
@@ -22366,7 +22406,7 @@ msgid "This build can't open Microsoft's approval page. Copy the message for an 
 msgstr "Toto sestavení nemůže otevřít stránku Microsoftu pro schválení. Místo toho zkopírujte zprávu pro správce."
 
 #. interface
-#: crates/ui-egui/src/calendar_sync.rs
+#: crates/ui-egui/src/calendar_sync.rs crates/ui-egui/src/dav_job.rs crates/ui-egui/src/ews_calendar.rs
 #, fuzzy
 msgid "This build can't reach the account's calendar."
 msgstr "Toto sestavení se nedostane ke kalendáři účtu."

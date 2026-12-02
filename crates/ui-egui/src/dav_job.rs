@@ -69,6 +69,12 @@ pub(crate) struct DavSync {
     opening: u64,
     /// The job in flight: its account, and the answer to come.
     job: Option<(Id, Receiver<DavDone>)>,
+    /// Whether the job in flight was asked for by the owner for a meeting in the mail
+    /// ([`MailApp::dav_ask_now`]): the reading pane says it is looking for that meeting.
+    job_around: bool,
+    /// The account whose calendar the owner asked for now, while the job waits for the store's
+    /// read of a password to come back: the next job is asked for it, not for the next in turn.
+    ask_now: Option<Id>,
     /// When the next job may start (milliseconds), whichever account it is for.
     pub(crate) next: f64,
     /// For each account: jobs in a row that came to trouble, and when it may be asked again
@@ -132,6 +138,12 @@ impl MailApp {
 }
 
 impl DavSync {
+    /// Whether the job in flight (or one waiting for a remembered password) was asked for by the
+    /// owner for a meeting in the mail: the reading pane says it is looking for that meeting.
+    pub(crate) fn around_busy(&self) -> bool {
+        self.ask_now.is_some() || (self.job.is_some() && self.job_around)
+    }
+
     /// A keyed hash of the passwords a job was given (by origin) and the settings it was asked
     /// under: what is kept of a refusal, instead of the passwords.
     fn mark(&self, identity: &str, passwords: &HashMap<String, (String, bool)>) -> u64 {
@@ -201,9 +213,62 @@ impl MailApp {
         true
     }
 
+    /// Ask the calendar server of `account` for its calendars now, as the job of [`dav_tick`] does
+    /// when it is next due: for a meeting that should be on the calendar and hasn't come down (an
+    /// invitation in the mail that is to be answered, [`crate::reading`]). The job sends what was
+    /// changed here first, as every job of it does. Why not, when it can't be asked now.
+    pub(crate) fn dav_ask_now(&mut self, account: Id) -> Result<(), String> {
+        if !self.session.dav_enabled || self.services.dav.is_none() {
+            return Err(tl!("This build can't reach the account's calendar.").to_string());
+        }
+        let Some(a) = self.session.mailbox.account(account) else {
+            return Err(tl!("This account isn't in this mailbox.").to_string());
+        };
+        if !a.dav.as_ref().is_some_and(|d| !d.calendar_homes.is_empty()) {
+            return Err(tl!("This account has no calendar on a server.").to_string());
+        }
+        if self.offline() {
+            return Err(crate::send_receive::said());
+        }
+        if self.unconfirmed {
+            return Err(tl!("Confirm this mailbox's servers first.").to_string());
+        }
+        if self.data_removed || self.opening.is_some() {
+            return Err(tl!("The calendar can't be asked right now.").to_string());
+        }
+        if self.dav.job.is_some() {
+            return Err(tl!("The calendar is being updated already.").to_string());
+        }
+        let now = now_ms();
+        // The account's server is left alone for a while after trouble, or after refusing the
+        // passwords it was given: an ask now is no reason to try again at once.
+        if self.dav.trouble.get(&account).is_some_and(|(_, next)| now < *next) {
+            return Err(tl!("The server couldn't be reached. MailCraft tries again later.").to_string());
+        }
+        if let Some((refused, at)) = self.dav.refused.get(&account).copied() {
+            let current = self.dav.mark(&self.dav_identity(account), &self.dav_passwords_of(account));
+            if now < at + REFUSED_FOR && current == refused {
+                return Err(tl!("The server wouldn't sign in.").to_string());
+            }
+            self.dav.refused.remove(&account);
+        }
+        // The next job is this account's, at once: a remembered password may first have to come
+        // from the store, and the job then follows it ([`dav_tick`]).
+        self.dav.ask_now = Some(account);
+        self.dav.next = 0.0;
+        self.dav_tick();
+        // (A job started, or the store's read is on its way and the job follows it.)
+        if self.dav.job.as_ref().is_some_and(|(started, _)| *started == account) || self.dav.ask_now == Some(account) {
+            Ok(())
+        } else {
+            Err(tl!("The calendar server can't be asked right now.").to_string())
+        }
+    }
+
     /// Once a frame: take in a job that came back, and start the next when it is due.
     pub(crate) fn dav_tick(&mut self) {
         if !self.session.dav_enabled {
+            self.dav.ask_now = None;
             return;
         }
         let opening = self.session.openings();
@@ -228,24 +293,26 @@ impl MailApp {
                 }
             };
             self.dav.job = None;
+            self.dav.job_around = false;
             self.take_in_dav(done);
             return;
         }
         let now = now_ms();
+        // (An ask for a meeting that can't start now is dropped: the reading pane asks again.)
+        let asked_now = self.dav.ask_now.take();
         // (While the credential store's read is out, a password it holds isn't here yet: a job
         // now would end in `NeedsPassword` for nothing and tell the owner so. It waits.)
-        if now < self.dav.next
-            || self.secret_read.is_some()
-            || self.data_removed
-            || self.unconfirmed
-            || self.opening.is_some()
-            || self.offline()
-            || self.services.dav.is_none()
-        {
+        if now < self.dav.next || self.data_removed || self.unconfirmed || self.opening.is_some() || self.offline() || self.services.dav.is_none() {
+            return;
+        }
+        // (An ask waits for a password the store may have, or the mailbox's own read of it.)
+        if self.secret_read.is_some() {
+            self.dav.ask_now = asked_now;
             return;
         }
         // (A password of their own that the store may have is read first, off the window's thread.)
         if self.dav_secrets_first() {
+            self.dav.ask_now = asked_now;
             return;
         }
         self.dav.next = now + EVERY;
@@ -267,7 +334,7 @@ impl MailApp {
                 }
             }
         }
-        let Ok(asked) = self.session.run("sync.davRequest", &json!({"skip": skip})) else { return };
+        let Ok(asked) = self.session.run("sync.davRequest", &json!({"account": asked_now, "skip": skip})) else { return };
         let Some(ask) = asked.get("ask").and_then(|a| serde_json::from_value::<DavAsk>(a.clone()).ok()) else { return };
         let account = ask.account;
         let sent = self.dav_passwords_of(account);
@@ -278,6 +345,7 @@ impl MailApp {
         self.dav.sent_own = self.session.mailbox.account(account).is_some_and(|a| a.dav_own_password());
         let receive = start(DavJob { ask, passwords });
         self.dav.job = Some((account, receive));
+        self.dav.job_around = asked_now == Some(account);
     }
 
     /// What each origin of the account's homes would be given now, and whether it is the mail password.

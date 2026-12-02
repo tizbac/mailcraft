@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | Gap 9: a meeting that hasn't come down yet is asked for at once from the reading pane's Look Again on an Exchange server account and on a calendar server too, not only on Microsoft 365 |

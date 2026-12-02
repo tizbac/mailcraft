@@ -1,0 +1,1 @@
+| 2026-12-02 | An invitation on an account whose calendar is kept by an Exchange server or a calendar server (CalDAV) is asked for at once from the reading pane's Look Again, instead of saying the calendar can't be asked yet; the reading pane's bar says it is looking for the meeting while that server is asked |

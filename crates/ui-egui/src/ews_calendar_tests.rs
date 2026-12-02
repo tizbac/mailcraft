@@ -259,3 +259,49 @@ fn a_dropped_answer_counts_as_a_failed_read() {
     a.poll_ews_calendar(1.0);
     assert!(a.ews_calendar.failures.contains_key(&account));
 }
+
+#[test]
+fn a_meeting_in_the_mail_asks_the_exchange_calendar_now() {
+    let (mut a, account, asked) = app(found);
+    // The owner is reading mail, not looking at the calendar, and automatic Send/Receive is off:
+    // an ask from the reading pane still reads the meeting's days.
+    a.session.view.module = Module::Mail;
+    a.session.driver.set_auto_sync(false);
+    let day = mailcraft_time::Date::new(2026, 12, 10).unwrap();
+    assert_eq!(a.calendar_job_around(account, day), Ok(()));
+    assert!(a.calendar_syncing() && a.ews_calendar_reading(), "the reading pane says it is looking");
+    let request = asked.borrow()[0].clone();
+    assert_eq!(request.account, account);
+    let (from, to) = a.session.days_as_instants(day.add_days(-1), day.add_days(2));
+    assert_eq!((request.from, request.to), (from, to), "the three days round the meeting");
+    assert!(request.calendars && !request.contacts && !request.tasks && !request.background);
+    assert!(request.changes.is_none() && request.contact_changes.is_none() && request.task_changes.is_none());
+    // One at a time: a second ask waits for the first.
+    assert!(a.calendar_job_around(account, day).is_err());
+    assert_eq!(asked.borrow().len(), 1);
+    // Its answer is taken in, and the meeting is on the calendar here.
+    a.poll_ews_calendar(1.0);
+    assert!(!a.calendar_syncing() && !a.ews_calendar_reading());
+    assert_eq!(titles(&a), [format!("Found from {}", request.from)]);
+}
+
+#[test]
+fn asking_the_exchange_calendar_now_needs_a_password_a_free_job_and_a_host() {
+    let (mut a, account, asked) = app(found);
+    let day = mailcraft_time::Date::new(2026, 12, 10).unwrap();
+    let password = a.passwords.remove(&account).unwrap();
+    assert!(a.calendar_job_around(account, day).is_err(), "no password at hand");
+    a.passwords.insert(account, password);
+    a.session.prefs.offline = true;
+    assert!(a.calendar_job_around(account, day).is_err(), "working offline");
+    a.session.prefs.offline = false;
+    a.jmap_refused.insert(account);
+    assert!(a.calendar_job_around(account, day).is_err(), "a sign-in that needs the owner");
+    a.jmap_refused.remove(&account);
+    assert_eq!(a.calendar_job_around(account, day), Ok(()));
+    assert!(a.calendar_job_around(account, day).is_err(), "one at a time");
+    a.poll_ews_calendar(1.0);
+    a.services.ews_calendar = None;
+    assert!(a.calendar_job_around(account, day).is_err(), "no host");
+    assert_eq!(asked.borrow().len(), 1);
+}

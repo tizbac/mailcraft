@@ -1,0 +1,1 @@
+| 2026-12-02 | The row on accepting a request: on an Exchange server account and on a calendar server too, a meeting that isn't here yet is asked for at once from the reading pane's Look Again, instead of saying the calendar can't be asked yet |
