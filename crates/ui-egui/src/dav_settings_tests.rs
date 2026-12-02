@@ -406,34 +406,26 @@ fn a_long_host_is_shown_by_the_end_that_holds_its_domain() {
     assert_eq!(crate::dav_settings::host_shown("https://dav.example.org:8443"), "dav.example.org:8443");
 }
 
-/// An Exchange server account's mail password never goes to a calendar server: not in Find, not
-/// in the job, whatever the settings say (#1971, fail-closed).
+/// An Exchange server account has no calendar server of its own to set up: its calendars, books
+/// and to-dos are the Exchange server's own (#252). A server its mailbox file still names never
+/// takes its mail password (#1971, fail-closed).
 #[test]
 fn an_exchange_server_accounts_mail_password_never_goes_to_its_calendar_servers() {
     let (mut a, id, shared) = finding();
     a.session.mailbox.account_mut(id).unwrap().kind = mailcraft_model::AccountKind::Exchange;
     a.passwords.insert(id, "mail".into());
-    // Find: the box is ticked and can't be cleared; without a password of their own, no search.
-    let mut d = DavSettings::open(&a, id).unwrap();
-    assert!(d.separate && d.forced && d.own_password());
-    d.separate = false;
-    assert!(d.own_password());
-    assert_eq!(d.find_password(&a), None);
-    assert!(!d.find(&a));
+    // Nothing to set up, and nothing asked of a calendar server.
+    assert!(DavSettings::open(&a, id).is_none(), "the window has no servers to show for it");
     assert!(shared.lock().unwrap().jobs.is_empty());
-    d.password = "own".into();
-    assert!(d.find(&a));
-    assert_eq!(shared.lock().unwrap().jobs[0].password, "own");
-    // The job: settings that say the mail password may go (a file's, say) are not obeyed.
+    // One the mailbox file kept: its own password always, never the account's mail one.
     a.session.mailbox.account_mut(id).unwrap().dav =
         Some(mailcraft_model::DavServer { calendar_homes: vec![format!("{CAL}/calendars/ada/")], ..Default::default() });
     assert!(!a.session.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
-    assert_eq!(a.dav_password(id, CAL), None);
+    assert!(a.session.mailbox.account(id).unwrap().dav_own_password(), "they always have a password of their own");
+    assert_eq!(a.dav_password(id, CAL), None, "the mail password is never sent there");
     assert_eq!(a.dav_origins_wanting_password(id), vec![CAL.to_string()], "File › Info asks for their own");
-    // Saved from the window, they have their own.
-    d.calendars = format!("{CAL}/calendars/ada/");
-    assert!(d.save(&mut a));
-    assert!(a.session.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
+    // The one the owner gives it is kept, and used.
+    assert!(a.hold_dav_password(id, CAL, "own"));
     assert_eq!(a.dav_password(id, CAL).as_deref(), Some("own"));
 }
 

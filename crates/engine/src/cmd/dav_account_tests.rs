@@ -220,14 +220,21 @@ fn an_account_that_only_lives_here_has_no_server_to_keep() {
     assert!(a.dav.is_none());
 }
 
-/// An Exchange server account's calendar servers always have a password of their own: its mail
-/// password is never theirs, whatever the command was asked (#1971).
+/// An Exchange server account has no calendar and contacts server of its own to set up: its
+/// calendars, books and to-dos are the Exchange server's own (#252). Servers its mailbox file kept
+/// are read as having a password of their own: its mail password never goes to them (#1971).
 #[test]
-fn an_exchange_server_accounts_servers_always_have_their_own_password() {
+fn an_exchange_server_account_has_no_calendar_server_to_set_up() {
     let (mut s, id) = session();
     s.mailbox.account_mut(id).unwrap().kind = AccountKind::Exchange;
-    s.run("account.davSet", &json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"], "separatePassword": false})).unwrap();
-    assert!(s.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
+    let said = s.run("account.davSet", &json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"], "separatePassword": false}));
+    assert!(matches!(said, Err(CmdError::Failed(_))), "{said:?}");
+    assert!(s.mailbox.account(id).unwrap().dav.is_none(), "nothing was kept for it");
+    // One its mailbox file still names is never signed in to with the account's mail password.
+    s.mailbox.account_mut(id).unwrap().dav =
+        Some(mailcraft_model::DavServer { calendar_homes: vec!["https://dav.example.org/cal/ada/".into()], ..Default::default() });
+    assert!(s.mailbox.account(id).unwrap().dav_own_password(), "they always have a password of their own");
+    assert!(!s.mailbox.account(id).unwrap().dav_may_use_mail_password("https://dav.example.org"), "the mail password is never sent there");
 }
 
 #[test]

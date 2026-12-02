@@ -367,11 +367,11 @@ impl<E: HttpExchange> Run<'_, E> {
                 // says which server and what the connection said about it.
                 Error::Transport(error) if error == TransportError::Unreachable => return Err(Asked::Stop(self.unreachable(error))),
                 // (An answer past the limit is that request's own trouble: the run goes on without it.)
+                // For the request that asks for one message whole it is that message being bigger than
+                // MailCraft reads: it waits until the owner opens it, and the batch goes on.
+                Error::Transport(TransportError::BodyTooLarge) if whole => return Err(Asked::TooLarge),
                 Error::Transport(TransportError::BodyTooLarge) if !once => return Err(Asked::Bad),
                 Error::Transport(_) if once => return Err(Asked::Lost),
-                // An answer longer than the request may read is one message's own: the batch goes
-                // on, and that message waits for the owner to open it.
-                Error::Transport(TransportError::BodyTooLarge) => return Err(Asked::TooLarge),
                 Error::Transport(error) => return Err(Asked::Stop(self.unreachable(error))),
                 Error::Server(code) => return Err(Asked::Code(code)),
                 // (An answer that is none the service gives, to a request that may have been done.)

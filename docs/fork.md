@@ -88,6 +88,7 @@ and is kept to look at, and a download that gave up on a message says why and as
 | A **table cell** selected, typed in, given its sides, and carrying a picture above its text | `crates/model/src/rich/table_text_tests.rs`, `crates/mime-model/src/rich/table_tests.rs`, `crates/ui-egui/src/compose/table.rs` |
 | An **HTML signature** pasted or brought back to rich text keeps its table and its pictures | `crates/engine/src/cmd/signature_tests.rs`, `crates/html` |
 | A **.pst** import's bodies going to the content folder as it is read, and the mbox import limits being settings | `crates/engine/src/import_pst.rs`, `crates/engine/src/cmd/file.rs` |
+| **A folder moved or renamed in an IMAP account** reaches the server: IMAP `RENAME` moves its mailbox, its mail and everything below it, and the paths the server gives are taken in before its folder list is read | `crates/proto/src/imap/mod.rs` (`rename`), `crates/net/src/push.rs` (`move_mailboxes`, `where_now`), `crates/engine/src/cmd/account.rs` (`folders_to_move`, `place_below`, `note_folder_move`), `crates/engine/src/cmd/folder_move_tests.rs` |
 | **Arch** and **MSI** packages, the latter built on Linux with Docker | `packaging/arch/`, `packaging/windows/docker/` |
 
 ### Interface texts
@@ -104,7 +105,7 @@ the fork's commits are dropped on the rebase. What is dropped each time:
 |---|---|
 | "outgoing mail can be signed (#30 parts 4–5)" and the tidy-up that followed it | Upstream's #30: signing and opening Encrypted mail — `crates/openpgp`, `crates/smime`, `crates/mime/src/signing.rs`, `crates/engine/src/cmd/signing.rs`, `crates/ui-egui/src/digital_signatures.rs`, `apps/mailcraft/src/signing.rs` with its `key_holders/`, and the reading pane's signature bar. The fork keeps no signing code of its own. |
 | The fork's #209 D7 commits about a calendar server's own password — asking it, remembering it once a server took it, reading it back where it is used, a refusal taking only what was refused, and a refused remembered password asked for again | Upstream's own D7, with the same files: `crates/ui-egui/src/dav_password_ask.rs`, `crates/ui-egui/src/dav_secret_read.rs` and their tests. The fork keeps only what is on top of it: the host's search (`crates/net/src/dav_find.rs`) and the Linchange homes found at sign-in. |
-| The fork's own printing of a message (gap 15): `file.print` handing the window printable text, and `apps/mailcraft/src/print.rs` and `crates/ui-egui/src/print.rs` putting it on the printer the owner chose | Upstream's #32: `crates/print` (`mailcraft-print`), `file.print` and `file.saveAsPdf` in `crates/engine/src/cmd/file.rs`, `crates/ui-egui/src/printing.rs` and `apps/mailcraft/src/printers.rs`. The `craft-print` dependency and its `deny.toml` exclusions went with it. |
+| The fork's own printing of a message (gap 15): `file.print` handing the window printable text, and `apps/mailcraft/src/print.rs` and `crates/ui-egui/src/print.rs` putting it on the printer the owner chose | Upstream's #32: `crates/print` (`mailcraft-print`), `file.print` and `file.saveAsPdf` in `crates/engine/src/cmd/file.rs`, `crates/ui-egui/src/printing.rs` and `apps/mailcraft/src/printers.rs`. The `craft-print` dependency and its `deny.toml` exclusions went with it. What the fork keeps on top of it is the classic ribbon's **Print** in the Respond group, which runs upstream's `file.print`. |
 | The fork's #209 D7 Calendars and Contacts window and its Find — the settings pane, the password field before an address is known, the host's search, keeping every home, stopping a closed search at once, the trusted certificate | Upstream's own #1971 D7: `crates/ui-egui/src/dav_settings.rs` and its tests, `crates/net/src/dav_find.rs` and its tests, `crates/ui-egui/src/dav_find.rs`. What the fork keeps on top of it is what upstream doesn't have: adding an account of calendars and address books alone, the status line saying how the last read went, and the search driven by the account's mail exchanger. |
 | "the writer's own message type in its property tests" | Upstream's own `crates/mime` property tests already say the same; the commit was dropped as already upstream. |
 | `limn-dnd`, the crate the fork used for dragging a file out on Wayland | The fork's own `apps/drag-out/src/wayland.rs` now does it, on the window's own `wl_display`, with the press serial and an icon drawn in code — the thing `limn-dnd` could not do (a drag with no icon is invisible once the pointer leaves the window). |
@@ -134,6 +135,7 @@ grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
 grep -q 'AccountKind::Imap | AccountKind::Jmap | AccountKind::Dav' crates/engine/src/cmd/dav_account.rs
 grep -q 'on_mail_host' crates/net/src/dav_find.rs
 grep -q 'file.print' crates/engine/src/cmd/file.rs
+grep -q 'Item::small("print", "Print"' crates/ui-egui/src/ribbon.rs
 grep -q 'sentCopy' crates/engine/src/cmd/file.rs
 grep -q 'saveMessageFormat' crates/engine/src/cmd/file.rs
 grep -q 'insert.table' crates/engine/src/cmd/format.rs
@@ -143,6 +145,9 @@ grep -q 'fn dav_ask_now' crates/ui-egui/src/dav_job.rs
 grep -q 'fn ews_calendar_around' crates/ui-egui/src/ews_calendar.rs
 grep -q 'fn dav_addable' crates/engine/src/cmd/remote.rs
 grep -q 'fn writable_for_new' crates/engine/src/cmd/remote.rs
+grep -q 'pub fn rename' crates/proto/src/imap/mod.rs
+grep -q 'fn move_mailboxes' crates/net/src/push.rs
+grep -q 'fn folders_to_move' crates/engine/src/cmd/account.rs
 ls crates/print apps/drag-out packaging/arch packaging/windows/docker
 ls apps/drag-out/src/wayland.rs
 ! grep -q 'craft-print' Cargo.lock

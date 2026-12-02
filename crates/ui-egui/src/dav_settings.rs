@@ -425,12 +425,13 @@ impl DavSettings {
         // (A change of the rule drops what was held under the old one now, not at the next tick,
         // which would take the password typed with it for an old one.)
         app.note_dav_own_password(self.account);
-        if typed && let Some(origin) = self.password_origin() {
-            if !app.hold_dav_password(self.account, &origin, &self.password) {
-                // (Kept, but the password couldn't be: the window stays, with it, for another Save.)
-                self.error = tl!("MailCraft is still removing the old password for this server. Try Save again in a moment.").to_string();
-                return false;
-            }
+        if typed
+            && let Some(origin) = self.password_origin()
+            && !app.hold_dav_password(self.account, &origin, &self.password)
+        {
+            // (Kept, but the password couldn't be: the window stays, with it, for another Save.)
+            self.error = tl!("MailCraft is still removing the old password for this server. Try Save again in a moment.").to_string();
+            return false;
         }
         app.dav.trouble.remove(&self.account);
         // (The settings are new: the job may look at once, and what the last one said of the old

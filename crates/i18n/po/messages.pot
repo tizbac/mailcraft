@@ -16426,11 +16426,6 @@ msgid "The GNOME account is unavailable."
 msgstr ""
 
 #. interface
-#: crates/ui-egui/src/ews_calendar.rs
-msgid "The Exchange server's sign-in needs your attention: File › Info."
-msgstr ""
-
-#. interface
 #: crates/ui-egui/src/account_setup.rs
 msgid "The Linchange approval didn't finish"
 msgstr ""

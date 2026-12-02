@@ -144,4 +144,3 @@ crates/host/src/ews.rs 1  # the address list's own XML bodies, not a message's
 crates/mime-model/src/msg.rs 7  # an Outlook .msg file's own body fields, not a message's text part
 crates/net/src/dav_contacts.rs 3  # DAV request and answer bodies, not a message's
 crates/net/src/linchange.rs 1  # a sign-in page's body, not a message's
-crates/ui-egui/src/print.rs 1  # the text part the reading pane shows, printed
