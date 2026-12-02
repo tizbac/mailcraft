@@ -1,0 +1,1 @@
+- Wayland: dragging a message or an attachment out of the window now carries an icon beside the pointer, so it is seen being carried over another program; without one the compositor drew nothing outside the window and the drag read as one that never started.

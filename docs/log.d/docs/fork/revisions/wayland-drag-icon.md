@@ -1,0 +1,1 @@
+| 2026-12-02 | patch | Wayland: the drag out of the window carries an icon (a small envelope) beside the pointer, so the compositor shows the file being carried; the drag itself and the file it transfers are unchanged |

@@ -1222,10 +1222,10 @@ fn services(
     ctx: egui::Context,
     kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
     updates: Option<&HostUpdates>,
-    wayland_dnd: Option<limn_dnd::FileDnd>,
+    wayland_dnd: Option<mailcraft_drag_out::wayland::Drag>,
 ) -> Services {
-    let (drag_out, drag_out_tick) = drag_out(wayland_dnd);
-    build_services(file_dialog, ctx, kept_pictures, updates, drag_out, drag_out_tick)
+    let drag_out = drag_out(wayland_dnd);
+    build_services(file_dialog, ctx, kept_pictures, updates, drag_out)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1235,36 +1235,31 @@ fn services(
     kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
     updates: Option<&HostUpdates>,
 ) -> Services {
-    let (drag_out, drag_out_tick) = drag_out(None);
-    build_services(file_dialog, ctx, kept_pictures, updates, drag_out, drag_out_tick)
+    let drag_out = drag_out(None);
+    build_services(file_dialog, ctx, kept_pictures, updates, drag_out)
 }
 
-/// Dragging files out of the window: the platform's own where it is X11 or Windows, and on
-/// Wayland the window's data source, whose news is taken in each frame ([`Services::drag_out_tick`]).
+/// Dragging files out of the window: on Wayland the compositor's own drag, which also draws the
+/// icon it is given beside the pointer; elsewhere the platform's own (X11's XDND, Windows' shell
+/// data object).
 fn drag_out(
-    #[cfg(target_os = "linux")] wayland_dnd: Option<limn_dnd::FileDnd>,
+    #[cfg(target_os = "linux")] wayland_dnd: Option<mailcraft_drag_out::wayland::Drag>,
     #[cfg(not(target_os = "linux"))] _no_wayland: Option<()>,
-) -> (Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>>, Option<Box<dyn Fn()>>) {
+) -> Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>> {
     #[cfg(target_os = "linux")]
     if let Some(dnd) = wayland_dnd {
-        let dnd = std::rc::Rc::new(dnd);
-        let tick = dnd.clone();
-        let poll = Box::new(move || {
-            // Its news is not used here: the file list serves the drop itself.
-            drop(tick.poll());
-        });
         let start: Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>> = Box::new(move |paths| {
             log::info!("drag: handing {} file(s) to the Wayland compositor", paths.len());
-            dnd.start_drag(paths.to_vec());
+            dnd.start_drag(paths);
             Ok(())
         });
-        return (Some(start), Some(poll));
+        return Some(start);
     }
     let start: Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>> = Box::new(|paths| {
         log::info!("drag: handing {} file(s) to the platform", paths.len());
         mailcraft_drag_out::start_drag(paths).inspect_err(|why| log::warn!("drag: {why}"))
     });
-    (Some(start), None)
+    Some(start)
 }
 
 fn build_services(
@@ -1273,7 +1268,6 @@ fn build_services(
     kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
     updates: Option<&HostUpdates>,
     drag_out: Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>>,
-    drag_out_tick: Option<Box<dyn Fn()>>,
 ) -> Services {
     let pictures_ctx = ctx.clone();
     let unsubscribe_ctx = ctx.clone();
@@ -1338,7 +1332,6 @@ fn build_services(
         spelling: Some(spelling::host()),
         // A message dragged out of the window goes to Explorer or a file manager as a real file.
         drag_out,
-        drag_out_tick,
         #[cfg(windows)]
         recent_attachments: Some(Box::new(|ctx| background(ctx, "recent attachments", recent_attachments::list))),
         // Mail arrives in pieces as the run goes (what was sent, then folder by folder), through a
@@ -1988,10 +1981,7 @@ fn main() -> eframe::Result {
             // Wayland's drag-out works on the window's own connection: attached here, where the
             // window is, and handed to the services (X11 and Windows use `mailcraft-drag-out`).
             #[cfg(target_os = "linux")]
-            let wayland_dnd = cc.winit_window().and_then(|window| {
-                let wake = cc.egui_ctx.clone();
-                limn_dnd::FileDnd::attach(window.as_ref(), move || wake.request_repaint())
-            });
+            let wayland_dnd = cc.winit_window().and_then(|window| mailcraft_drag_out::wayland::Drag::attach(window.as_ref()));
             // Windows: the window a drag starts from, which the drag helper hands to `drag`.
             #[cfg(windows)]
             if let Some(window) = cc.winit_window() {

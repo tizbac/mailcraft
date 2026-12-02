@@ -81,7 +81,7 @@ and is kept to look at, and a download that gave up on a message says why and as
 |---|---|
 | **Printing** a message (gap 15): `file.print` and the window's Print dialog | `crates/print`, `apps/mailcraft/src/print.rs`, `crates/ui-egui/src/print.rs`, `crates/engine/src/cmd/file_print_tests.rs` |
 | **Outlook `.msg` files**: Save Message As writes one, and one dropped on the window, double-clicked or imported is read | `crates/mime-model/src/msg.rs` and its tests, `crates/engine/src/cmd/file.rs` (`saveMessageFormat`) |
-| **Dragging a message or a file out of the window** to a folder | `apps/drag-out/` (`x11.rs`, `windows_drag.rs`) |
+| **Dragging a message or a file out of the window** to a folder | `apps/drag-out/` (`wayland.rs`, `x11.rs`, `windows_drag.rs`) |
 | A **sent copy** by the address it was sent from, in a chosen folder, read or unread by choice, or kept at all (`file.options` `sentCopy`, `sentFolders`, `sentUnread`) | `crates/engine/src/cmd/sent_folder_tests.rs`, `crates/engine/src/session.rs` (`Prefs::sent_folder`), `crates/model/src/sync/drafts.rs` (`SendUp::sent_folder`) |
 | A **spreadsheet grid** copied from Excel kept as a table, and `insert.table` making one | `crates/model/src/rich.rs` (`PastedTable`), `crates/engine/src/cmd/format.rs` (`insert.table`), `crates/ui-egui/src/writing_tools_tests.rs`, `crates/ui-egui/src/compose/spreadsheet_tests.rs` |
 | A **table cell** selected, typed in, given its sides, and carrying a picture above its text | `crates/model/src/rich/table_text_tests.rs`, `crates/mime-model/src/rich/table_tests.rs`, `crates/ui-egui/src/compose/table.rs` |

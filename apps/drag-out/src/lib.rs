@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: MailCraft contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Dragging files out of the window to the desktop: an Explorer folder on Windows, a file
-//! manager on Linux (X11's XDND).
+//! manager on Linux (X11's XDND, or on Wayland the compositor's own drag with an icon of its
+//! own, [`wayland`]).
 //!
 //! The owner drags a message out of the list; the window makes the file (see the window's own
 //! `drag_out`), then asks here to hand that file to the system. The drag runs on the calling
@@ -12,8 +13,7 @@
 //! callbacks (OLE's `IDataObject` and `IDropSource` on Windows), which can't be spoken from safe
 //! Rust. Every other crate forbids unsafe; this one is the door, kept as small as it can be.
 //!
-//! Wayland and macOS are not served yet: a Wayland drag source needs the input serial that only
-//! the toolkit has, and macOS needs a view to start a dragging session from.
+//! macOS is not served yet: it needs a view to start a dragging session from.
 #![allow(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -75,6 +75,10 @@ fn file_uri_path(path: &Path) -> String {
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod x11;
+
+/// The compositor's own drag on Wayland, with the icon it draws beside the pointer.
+#[cfg(target_os = "linux")]
+pub mod wayland;
 
 #[cfg(windows)]
 mod windows_drag;

@@ -35,3 +35,26 @@ fn the_drag_picture_is_a_small_png() {
     let height = u32::from_be_bytes([icon[20], icon[21], icon[22], icon[23]]);
     assert_eq!((width, height), (32, 32), "the picture beside the pointer is 32 px, not the 256 px icon");
 }
+
+/// The Wayland drag's icon is drawn here, in code: a rounded blue square with the paper of an
+/// envelope on it. Its corners are left out, and every pixel is either opaque or see-through —
+/// the compositor draws it as it is, so a half-transparent edge would read as a blur.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_wayland_drag_icon_is_blue_paper_and_nothing() {
+    use super::wayland::{ICON, pixels};
+    let icon = pixels();
+    // One pixel as red, green, blue and alpha, from the little-endian blue, green, red, alpha
+    // order `wl_shm` takes.
+    let at = |x: i32, y: i32| {
+        let i = ((y * ICON + x) * 4) as usize;
+        [icon[i + 2], icon[i + 1], icon[i], icon[i + 3]]
+    };
+    assert_eq!(at(0, 0)[3], 0, "the corner is outside the rounded square");
+    assert_eq!(at(ICON - 1, ICON - 1)[3], 0, "the other corner too");
+    assert_eq!(at(2, ICON / 2), [31, 111, 235, 255], "the square is the program's blue");
+    assert_eq!(at(22, 20), [255, 255, 255, 255], "the envelope's paper is white");
+    assert_eq!(at(16, 17), [31, 111, 235, 255], "the flap is cut out of the paper in the blue");
+    assert!(icon.chunks(4).all(|px| px[3] == 0 || px[3] == 255), "the icon is opaque or see-through, never a blur");
+    assert!(icon.chunks(4).any(|px| px[3] == 0) && icon.chunks(4).any(|px| px[3] == 255), "it has a shape and room around it");
+}
