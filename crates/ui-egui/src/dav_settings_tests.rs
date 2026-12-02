@@ -54,9 +54,7 @@ fn an_exchange_account_is_not_offered_a_calendar_server_of_its_own() {
         .unwrap();
     assert!(DavSettings::open(&a, ews).is_none(), "its calendars and contacts are the Exchange server's own");
     // An account of calendars and address books alone is, of course.
-    let books = a
-        .execute("account.add", json!({"email": "cal@example.org", "kind": "dav", "dav": {"calendarHomes": [CAL]}}))
-        .unwrap()["id"]
+    let books = a.execute("account.add", json!({"email": "cal@example.org", "kind": "dav", "dav": {"calendarHomes": [CAL]}})).unwrap()["id"]
         .as_u64()
         .unwrap();
     assert!(DavSettings::open(&a, books).is_some());
