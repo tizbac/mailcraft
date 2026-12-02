@@ -15,8 +15,8 @@ use mailcraft_model::sync::{
     PLACE_BYTES, Placed, RemoteFlags, RemoteOp, SyncRequest, SyncResult, SyncStage, summary_line_in,
 };
 use mailcraft_model::{
-    Account, AccountKind, Directory, EwsServer, FlagStatus, Folder, FolderKind, Id, JmapServer, MailIdentity, Mailbox, Message, OAuth, OAuthProvider,
-    Pending, Queued, Rgb, Security, Server, ZimbraServer, clean_name,
+    Account, AccountKind, DavServer, Directory, EwsServer, FlagStatus, Folder, FolderKind, Id, JmapServer, MailIdentity, Mailbox, Message, OAuth,
+    OAuthProvider, Pending, Queued, Rgb, Security, Server, ZimbraServer, clean_name,
 };
 use serde_json::{Value, json};
 
@@ -1301,6 +1301,7 @@ pub fn sync_request(s: &Session, account: Id) -> Result<SyncRequest, CmdError> {
     let (ops, _) = remote_ops(s, account, MAX_OPS);
     let (places, _) = place_ops(s, account, MAX_PLACES);
     let folders_to_make = make_folders(&s.mailbox, account);
+    let folders_to_move = folders_to_move(&s.mailbox, account);
     // What is sent goes whole: the files a message keeps on disk are read for it.
     // (Never one kept as Encrypted bytes: it holds a note where its text was, #30 part 7.)
     let outbox = s
@@ -1319,6 +1320,7 @@ pub fn sync_request(s: &Session, account: Id) -> Result<SyncRequest, CmdError> {
         sent_no_copy: !s.prefs.sent_copy,
         ops,
         make_folders: folders_to_make,
+        move_folders: folders_to_move,
         places,
         gmail_moves,
         ..Default::default()
@@ -1468,12 +1470,13 @@ pub fn unpushed(s: &Session, account: Id) -> usize {
     remote_ops(s, account, 0).1 + place_ops(s, account, 0).1
 }
 
-/// How many folders of `account` only exist here and its IMAP server is yet to be given, so that
-/// a run of its own is due for them ([`RoundDriver::pushes_due`]). A Microsoft, Exchange or JMAP
-/// account's folders go up with its own kind of run; a local one has no server.
-pub fn folders_to_make(s: &Session, account: Id) -> usize {
+/// How many folders of `account` its IMAP server is yet to be given, or yet to be told where the
+/// owner moved or renamed them, so that a run of its own is due for them ([`RoundDriver::pushes_due`]).
+/// A Microsoft, Exchange or JMAP account's folders go up with its own kind of run; a local one has
+/// no server.
+pub fn folders_waiting(s: &Session, account: Id) -> usize {
     match s.mailbox.account(account).map(|a| a.kind) {
-        Some(AccountKind::Imap) => make_folders(&s.mailbox, account).len(),
+        Some(AccountKind::Imap) => make_folders(&s.mailbox, account).len() + folders_to_move(&s.mailbox, account).len(),
         _ => 0,
     }
 }
@@ -1526,6 +1529,91 @@ fn destination(mb: &Mailbox, folder: &Folder) -> (String, Vec<String>) {
 
 /// Most folders one run asks the server for; the rest wait for the next run.
 const MAX_MAKE_FOLDERS: usize = 1_000;
+
+/// The place a folder the owner moved here belongs on the server: the path of the nearest
+/// folder above it that the server has (empty: the account's top level), and the names below
+/// that, the last being the mailbox's own name. A name here that is a path label rather than a
+/// name of its own keeps the last part of the path the server has for it, so the mailbox is not
+/// renamed after a label the owner never chose.
+fn place_below(mb: &Mailbox, folder: &Folder) -> Option<(String, Vec<String>)> {
+    let name = match clean_name(&folder.name) {
+        Some(name) if !name.contains('/') && !name.contains(" › ") => name,
+        _ => leaf_name(&folder.remote),
+    };
+    let mut create = vec![name];
+    let mut at = folder.parent.and_then(|p| mb.folder(p)).filter(|p| p.account == folder.account);
+    // A tree that loops must not be followed for ever.
+    for _ in 0..MAX_LEVELS {
+        let Some(p) = at else { break };
+        if p.account != folder.account {
+            return None;
+        }
+        if !p.remote.is_empty() {
+            create.reverse();
+            return Some((p.remote.clone(), create));
+        }
+        create.push(p.name.clone());
+        at = p.parent.and_then(|q| mb.folder(q)).filter(|q| q.account == folder.account);
+    }
+    create.reverse();
+    Some((String::new(), create))
+}
+
+/// The folders of `account` the owner moved or renamed here whose mailboxes its server hasn't
+/// heard of: each with the mailbox it has and the place its place here says it belongs. The ones
+/// at the top of a tree first, since IMAP's RENAME takes the mailboxes below with them: a folder
+/// inside one asked later is then looked for where its mailbox came along to.
+pub fn folders_to_move(mb: &Mailbox, account: Id) -> Vec<mailcraft_model::sync::MoveFolder> {
+    let mut out: Vec<mailcraft_model::sync::MoveFolder> = mb
+        .folders
+        .iter()
+        .filter(|f| {
+            f.account == account && f.moved_here && !f.remote.is_empty() && f.kind == FolderKind::Custom && !f.holds_only && !f.server_owned()
+        })
+        .filter_map(|f| {
+            let (to, create) = place_below(mb, f)?;
+            (!create.is_empty()).then_some(mailcraft_model::sync::MoveFolder { folder: f.id, from: f.remote.clone(), to, create })
+        })
+        .collect();
+    // The shallowest first, so a mailbox is moved before the ones inside it; beside that by id,
+    // so the same mailboxes always ask in the same order.
+    out.sort_by_key(|m| (mb.folder(m.folder).map_or(0, |f| depth(mb, f)), m.folder));
+    out.truncate(MAX_MOVE_FOLDERS);
+    out
+}
+
+/// How deep `folder` sits under the account's top level. A tree that loops is counted as deep as
+/// the deepest a folder is ever put.
+fn depth(mb: &Mailbox, folder: &Folder) -> usize {
+    let mut at = folder.parent.and_then(|p| mb.folder(p));
+    let mut deep = 0;
+    for _ in 0..MAX_LEVELS {
+        let Some(p) = at else { break };
+        deep += 1;
+        at = p.parent.and_then(|q| mb.folder(q));
+    }
+    deep
+}
+
+/// Most folders one run moves on the server; the rest wait for the next run.
+const MAX_MOVE_FOLDERS: usize = mailcraft_model::sync::MAX_MOVE_FOLDERS;
+
+/// Say that `folder` has a mailbox the server hasn't heard about yet: `folder.move` and
+/// `folder.rename` of a folder the server already has. Nothing is asked of a folder that only
+/// exists here: its mailbox is made with the next run, where it belongs.
+pub fn note_folder_move(mb: &mut Mailbox, id: Id) {
+    let Some(f) = mb.folder(id) else { return };
+    if f.remote.is_empty() || f.kind != FolderKind::Custom || f.server_owned() {
+        return;
+    }
+    let account = f.account;
+    if !mb.account(account).is_some_and(|a| a.kind == AccountKind::Imap) {
+        return;
+    }
+    if let Ok(f) = mb.folder_mut(id) {
+        f.moved_here = true;
+    }
+}
 
 /// Whether `folder` has a place on the server to be made now: every folder above it that the
 /// server doesn't have yet is one made here too, and is asked for with it. A folder inside one
@@ -1977,6 +2065,27 @@ fn take_in_news(s: &mut Session, account: Id, result: &mut SyncResult) -> (Count
             && f.remote.is_empty()
         {
             f.remote = made.remote.clone();
+        }
+    }
+    for moved in &result.renamed {
+        // The mailbox the owner moved or renamed is where the folder is now; the folders below
+        // it on the server came along with it, and are here as their own `moved_paths` entries.
+        if let Ok(f) = mb.folder_mut(moved.folder)
+            && f.account == account
+        {
+            f.remote = moved.remote.clone();
+            f.moved_here = false;
+        }
+    }
+    for moved in &result.moved_paths {
+        // Everything below a mailbox the server moved came along with it. The folder keeps its
+        // own `moved_here` flag if the owner moved it too: its own move is asked next run, where
+        // it is found to be where it belongs already.
+        if let Ok(f) = mb.folder_mut(moved.folder)
+            && f.account == account
+            && f.remote == moved.from
+        {
+            f.remote = moved.remote.clone();
         }
     }
     let mut on_server = OnServer::of(mb, account);
@@ -2869,6 +2978,12 @@ fn adopt_listed(mb: &mut Mailbox, account: Id, on_server: &mut OnServer, listed:
                 }
                 let Some(here) = find(mb, &at, id).and_then(|i| mb.folders.get(i)) else { continue };
                 if here.kind != FolderKind::Custom {
+                    continue;
+                }
+                // A folder the owner moved or renamed here whose mailbox its server hasn't been
+                // told about yet: this listing is the tree as it was, and it must not put the
+                // folder back where it used to be or rename it after the label it had.
+                if here.moved_here {
                     continue;
                 }
                 let mut local_parent = here.parent;

@@ -683,6 +683,28 @@ fn mailboxes_are_made_and_subscribed_to() {
 }
 
 #[test]
+fn a_mailbox_is_renamed_by_the_server() {
+    let mut s = Script::new(
+        "A0001 OK moved\r\nA0002 NO [NONEXISTENT] nothing there\r\nA0003 NO [ALREADYEXISTS] there is one\r\n+ go on\r\n+ go on\r\nA0004 OK moved\r\n",
+    );
+    {
+        let mut imap = Imap::resume(&mut s);
+        imap.rename("Projects/Apollo", "Apollo").unwrap();
+        assert_eq!(imap.rename("nope", "Apollo"), Err(ProtoError::Rejected("[NONEXISTENT] nothing there".into())));
+        assert_eq!(imap.rename("Projects", "Apollo"), Err(ProtoError::Rejected("[ALREADYEXISTS] there is one".into())));
+        // A name that isn't in the mailbox encoding goes as a literal, and a NUL can't be sent at
+        // all: neither breaks the command.
+        imap.rename("Pläne\r\nA0004 LOGOUT", "Pläne").unwrap();
+        assert!(matches!(imap.rename("nul\0here", "Apollo"), Err(ProtoError::Protocol(_))));
+    }
+    assert_eq!(
+        s.sent(),
+        "A0001 RENAME \"Projects/Apollo\" \"Apollo\"\r\nA0002 RENAME \"nope\" \"Apollo\"\r\nA0003 RENAME \"Projects\" \"Apollo\"\r\n\
+         A0004 RENAME {20}\r\nPläne\r\nA0004 LOGOUT {6}\r\nPläne\r\n"
+    );
+}
+
+#[test]
 fn uids_are_written_as_short_exact_sets() {
     let texts = |uids: &[u32]| uid_sets(uids).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
     assert_eq!(texts(&[]), Vec::<String>::new());

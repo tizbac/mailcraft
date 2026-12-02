@@ -1,0 +1,1 @@
+| 2026-12-02 | IMAP folder renames and moves go to the server: `folder.rename` and `folder.move` of a folder the server has are asked with IMAP `RENAME` at the next Send/Receive, taking the tree below it with them (`SyncRequest::move_folders`, `Push::move_mailboxes`, `Renamed` and `moved_paths` in `SyncResult`) |

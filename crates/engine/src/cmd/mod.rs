@@ -77,6 +77,8 @@ mod folder_kind_tests;
 #[cfg(test)]
 mod folder_make_tests;
 #[cfg(test)]
+mod folder_move_tests;
+#[cfg(test)]
 mod folder_new_tests;
 #[cfg(test)]
 mod folder_order_tests;

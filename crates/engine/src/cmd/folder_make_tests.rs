@@ -9,7 +9,7 @@ use mailcraft_model::{FolderKind, Id, Message};
 use serde_json::json;
 
 use crate::Session;
-use crate::cmd::account::{apply_sync, folders_to_make, sync_request};
+use crate::cmd::account::{apply_sync, folders_waiting, sync_request};
 
 const NOW: i64 = 1_791_993_600;
 
@@ -61,7 +61,7 @@ fn a_folder_made_here_is_asked_of_the_server() {
     let receipts = new(&mut s, "Receipts", None, a);
     let req = asked(&s, a);
     assert_eq!(req.make_folders, vec![mailcraft_model::sync::MakeFolder { folder: receipts, to: String::new(), create: vec!["Receipts".into()] }]);
-    assert_eq!(folders_to_make(&s, a), 1, "it counts as something waiting to go up");
+    assert_eq!(folders_waiting(&s, a), 1, "it counts as something waiting to go up");
 
     // Inside a folder the server has: below that folder.
     let apollo = new(&mut s, "Apollo", Some(inbox), a);
@@ -128,7 +128,7 @@ fn the_server_s_answer_ties_the_folder_to_its_mailbox() {
     .unwrap();
     assert_eq!(s.mailbox.folder(receipts).unwrap().remote, "Receipts");
     assert!(asked(&s, a).make_folders.is_empty(), "the server has it now: nothing to ask again");
-    assert_eq!(folders_to_make(&s, a), 0);
+    assert_eq!(folders_waiting(&s, a), 0);
 }
 
 #[test]

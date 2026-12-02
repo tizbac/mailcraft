@@ -1244,6 +1244,13 @@ impl<S: Read + Write> Imap<S> {
         self.run(Command::new("SUBSCRIBE").string(raw_name.as_bytes()), &mut ignore).map(|_| ())
     }
 
+    /// RENAME <old> <new> (RFC 3501 §6.2.4): a mailbox renamed, or moved under another one,
+    /// taking everything below it with it. Both names are as the server spells them. Part of
+    /// IMAP4rev1, so a server that can't do it answers NO rather than not knowing the verb.
+    pub fn rename(&mut self, from_raw: &str, to_raw: &str) -> Result<(), ProtoError> {
+        self.run(Command::new("RENAME").string(from_raw.as_bytes()).string(to_raw.as_bytes()), &mut ignore).map(|_| ())
+    }
+
     /// APPEND with a literal (handles the `+` continuation).
     pub fn append(&mut self, raw_name: &str, flags: &[&str], message: &[u8]) -> Result<(), ProtoError> {
         self.append_at(raw_name, flags, None, message).map(|_| ())

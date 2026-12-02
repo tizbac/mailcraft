@@ -246,7 +246,9 @@ can be avoided, no `TODO`); each file carries the SPDX lines (`cargo xtask spdx`
   `SyncRequest`, answered in `SyncResult`). A server copy of a message that is already here (sent
   mail the server files itself, a move the server gave no new UID for) is matched to it rather
   than added. Nothing is expunged without UIDPLUS, and undo history ends at a move, delete or
-  send that reached the server. Not pushed yet: folder renames and deletes, drafts, categories.
+  send that reached the server. A folder the owner made, renamed or moved here waits the same way
+  (`SyncRequest::make_folders` and `SyncRequest::move_folders`, answered in `SyncResult`'s
+  `created`, `renamed` and `moved_paths`). Not pushed yet: folder deletes, drafts, categories.
 - **Secrets stay out of our files.** A password or an OAuth refresh token lives in memory, and in
   the operating system's credential store when the owner wants it remembered (`Services::secrets`;
   Windows, macOS, and the Secret Service on Linux and FreeBSD; a store that can't be used is

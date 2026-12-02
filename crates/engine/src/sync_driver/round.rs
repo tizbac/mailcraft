@@ -204,7 +204,7 @@ pub fn waiting_to_go(s: &crate::Session, account: Id) -> usize {
         mb.folder_of_kind(account, mailcraft_model::FolderKind::Outbox)
             .map_or(0, |f| mb.messages_in(f).filter(|m| m.held.is_empty() && !m.waits_until(now)).count())
     };
-    outbox + crate::cmd::account::unpushed(s, account) + crate::cmd::account::folders_to_make(s, account)
+    outbox + crate::cmd::account::unpushed(s, account) + crate::cmd::account::folders_waiting(s, account)
 }
 
 /// The accounts that have a server to be sent and received with, in the mailbox's order.

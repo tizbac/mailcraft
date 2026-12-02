@@ -957,7 +957,7 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
         }
         Err(()) => return None,
     };
-    let (mailboxes, dropped) = match imap.list_counted() {
+    let (mut mailboxes, dropped) = match imap.list_counted() {
         // A mailbox listed twice is one already ([`Imap::list_counted`]).
         Ok(listed) => listed,
         Err(e) => {
@@ -982,7 +982,7 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
     };
     // Folders that already follow a server mailbox keep their job.
     let tied: Vec<(&str, FolderKind)> = request.folders.iter().filter(|f| !f.remote.is_empty()).map(|f| (f.remote.as_str(), f.kind)).collect();
-    let plan = planned(&mailboxes, &tied, host.microsoft, &others);
+    let mut plan = planned(&mailboxes, &tied, host.microsoft, &others);
     if let Some(said) = left_out(&plan, dropped > 0) {
         run.out.problem(said);
     }
@@ -1010,7 +1010,24 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
     if run.cancelled() {
         return Some(imap);
     }
-    let arrived = push(run, &mut imap, &mailboxes, made)?;
+    let (arrived, moved) = push(run, &mut imap, &mailboxes, made)?;
+    // A mailbox the server moved took everything below it with it, so the tree listed before the
+    // moves is not the server's any more. Listed again when any moved: the folders here follow the
+    // paths the server gave them, and nothing is read from a mailbox that has gone.
+    if moved > 0 && !run.cancelled() {
+        match imap.list_counted() {
+            Ok((again, _)) => {
+                mailboxes = again;
+                plan = planned(&mailboxes, &tied, host.microsoft, &others);
+                run.out.listed = listed(&plan, &others);
+            }
+            Err(e) => {
+                // The moves went through; only the reading of the new tree is left for the next run.
+                run.failed(said!("Couldn't read the list of folders again after moving one"), &e.into());
+                return Some(imap);
+            }
+        }
+    }
     // Moves between Gmail's categories made here (#911), through Gmail's API: before anything is
     // read, so that what the Inbox's reading says of them agrees.
     gmail_moves(run, host);

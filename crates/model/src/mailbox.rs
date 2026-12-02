@@ -117,6 +117,11 @@ pub struct Folder {
     /// Its path on the server (IMAP), when it has one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub remote: String,
+    /// The owner moved or renamed this folder here and its IMAP server hasn't heard yet: its
+    /// mailbox is to be moved to where the folder's place here says it belongs. Said by
+    /// `folder.move` and `folder.rename`, cleared when the server takes it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub moved_here: bool,
     /// IMAP `UIDVALIDITY` and the highest UID already fetched.
     #[serde(skip_serializing_if = "is_zero")]
     pub uid_validity: u32,

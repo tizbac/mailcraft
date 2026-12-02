@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mailcraft_model::sync::{
-    Created, Deleted, FlagsPushed, FolderState, MakeFolder, Moved, RemoteFlags, RemoteOp, SyncPhase, SyncRequest, SyncResult, SyncStage,
+    Created, Deleted, FlagsPushed, FolderState, MakeFolder, MoveFolder, Moved, RemoteFlags, RemoteOp, Renamed, SyncPhase, SyncRequest, SyncResult,
+    SyncStage,
 };
 use mailcraft_model::{Account, AccountKind, Address, FlagStatus, FolderKind, Id, Message, OAuth, OAuthProvider, Security, Server};
 use mailcraft_proto::ProtoError;
@@ -125,6 +126,13 @@ fn applied(before: &[FolderState], result: &SyncResult) -> Vec<FolderState> {
     // the server said it has now.
     for made in &result.created {
         folders.iter_mut().find(|f| f.id == made.folder).unwrap().remote = made.remote.clone();
+    }
+    // A mailbox the server moved, and everything that came along with it, is where the folder is
+    // now.
+    for renamed in result.renamed.iter().chain(&result.moved_paths) {
+        if let Some(at) = folders.iter().position(|f| f.id == renamed.folder) {
+            folders[at].remote = renamed.remote.clone();
+        }
     }
     for moved in result.moved.iter().filter(|moved| moved.new_uid != 0) {
         folders.iter_mut().find(|f| f.id == moved.to_folder).unwrap().known_uids.push(moved.new_uid);
@@ -1343,6 +1351,150 @@ fn a_folder_made_here_gets_its_mailbox_before_its_mail_does() {
     let folders = applied(&folders, &result);
     let again = sync(&pushing(&imap, &folders, Vec::new()));
     assert_eq!((again.errors.len(), again.created.len(), changes(&imap).len()), (0, 0, 6));
+}
+
+/// A server with a folder inside a folder inside a folder, the deepest one holding mail.
+fn deep_world() -> ImapWorld {
+    ImapWorld {
+        user: "ada".into(),
+        password: PASSWORD.into(),
+        mailboxes: vec![
+            mailbox("INBOX", "\\HasNoChildren", 11, vec![message(1, "\\Seen", "One")]),
+            mailbox("Projects", "\\HasChildren", 31, Vec::new()),
+            mailbox("Projects/Apollo", "\\HasNoChildren", 32, vec![message(1, "", "Apollo one"), message(2, "\\Seen", "Apollo two")]),
+            mailbox("Projects/Apollo/2024", "\\HasNoChildren", 33, vec![message(1, "", "Old note")]),
+        ],
+        ..Default::default()
+    }
+}
+
+fn folder_here(folders: &[FolderState], remote: &str) -> Id {
+    folders.iter().find(|f| f.remote == remote).unwrap_or_else(|| panic!("no folder here follows {remote:?}")).id
+}
+
+#[test]
+fn a_folder_moved_to_the_top_level_is_renamed_on_the_server_with_its_mail_and_what_is_below_it() {
+    let imap = Fake::imap(deep_world());
+    let folders = synced_folders_of(&imap);
+    let apollo = folder_here(&folders, "Projects/Apollo");
+    let deep = folder_here(&folders, "Projects/Apollo/2024");
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.push_only = true;
+    req.move_folders = vec![MoveFolder { folder: apollo, from: "Projects/Apollo".into(), to: String::new(), create: vec!["Apollo".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(result.renamed, [Renamed { folder: apollo, from: "Projects/Apollo".into(), remote: "Apollo".into() }]);
+    assert_eq!(result.moved_paths, [Renamed { folder: deep, from: "Projects/Apollo/2024".into(), remote: "Apollo/2024".into() }]);
+    assert_eq!(changes(&imap), ["RENAME \"Projects/Apollo\" \"Apollo\""]);
+    assert_eq!(
+        (server_uids(&imap, "Apollo"), server_uids(&imap, "Apollo/2024")),
+        (vec![1, 2], vec![1]),
+        "the mail and the folder below came along with it"
+    );
+
+    // The next run has nothing to move: the folders follow the paths the server gave them.
+    let folders = applied(&folders, &result);
+    let again = sync(&pushing(&imap, &folders, Vec::new()));
+    assert_eq!((again.errors.len(), again.renamed.len(), sent(&imap, "RENAME")), (0, 0, 1));
+}
+
+#[test]
+fn a_folder_moved_with_its_parent_in_the_same_run_is_asked_where_its_mailbox_now_is() {
+    let imap = Fake::imap(ImapWorld {
+        user: "ada".into(),
+        password: PASSWORD.into(),
+        mailboxes: vec![
+            mailbox("INBOX", "\\HasNoChildren", 11, Vec::new()),
+            mailbox("Work", "\\HasChildren", 31, Vec::new()),
+            mailbox("Work/Projects", "\\HasNoChildren", 32, vec![message(1, "", "Project one")]),
+        ],
+        ..Default::default()
+    });
+    let folders = synced_folders_of(&imap);
+    let work = folder_here(&folders, "Work");
+    let projects = folder_here(&folders, "Work/Projects");
+    // The owner renames the parent and the child in one go: the parent's move takes the child's
+    // mailbox along, so the child is asked for where it is now, not where it was.
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.push_only = true;
+    req.move_folders = vec![
+        MoveFolder { folder: work, from: "Work".into(), to: String::new(), create: vec!["Team".into()] },
+        MoveFolder { folder: projects, from: "Work/Projects".into(), to: "Work".into(), create: vec!["Planning".into()] },
+    ];
+    let result = sync(&req);
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(
+        changes(&imap),
+        ["RENAME \"Work\" \"Team\"", "RENAME \"Team/Projects\" \"Team/Planning\""],
+        "the child is moved from where the parent left it"
+    );
+    assert_eq!(
+        result.renamed,
+        [
+            Renamed { folder: work, from: "Work".into(), remote: "Team".into() },
+            Renamed { folder: projects, from: "Work/Projects".into(), remote: "Team/Planning".into() }
+        ]
+    );
+    assert_eq!(result.moved_paths, [Renamed { folder: projects, from: "Work/Projects".into(), remote: "Team/Projects".into() }]);
+    assert_eq!(server_uids(&imap, "Team/Planning"), [1], "the mail went with it");
+}
+
+#[test]
+fn a_folder_moved_to_where_it_already_is_is_taken_as_done_without_asking() {
+    let imap = Fake::imap(deep_world());
+    let folders = synced_folders_of(&imap);
+    let apollo = folder_here(&folders, "Projects/Apollo");
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.push_only = true;
+    req.move_folders = vec![MoveFolder { folder: apollo, from: "Projects/Apollo".into(), to: "Projects".into(), create: vec!["Apollo".into()] }];
+    let result = sync(&req);
+    assert_eq!((result.errors.len(), result.renamed.len()), (0, 1));
+    assert_eq!(result.renamed, [Renamed { folder: apollo, from: "Projects/Apollo".into(), remote: "Projects/Apollo".into() }]);
+    assert!(changes(&imap).is_empty(), "nothing was asked");
+}
+
+#[test]
+fn a_mailbox_moved_here_is_read_from_where_it_now_is_in_the_same_run() {
+    let imap = Fake::imap(deep_world());
+    let folders = synced_folders_of(&imap);
+    let apollo = folder_here(&folders, "Projects/Apollo");
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.move_folders = vec![MoveFolder { folder: apollo, from: "Projects/Apollo".into(), to: String::new(), create: vec!["Apollo".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors, Vec::<String>::new(), "the run reads the tree it just moved: {}", result.errors.join("; "));
+    assert_eq!(result.renamed, [Renamed { folder: apollo, from: "Projects/Apollo".into(), remote: "Apollo".into() }]);
+    // The tree is listed again after the move, so the folder is read by the mailbox it has now
+    // rather than the one the server no longer has.
+    assert!(
+        result.folders.iter().any(|f| f.remote == "Apollo"),
+        "the moved mailbox is read where it is: {:?}",
+        result.folders.iter().map(|f| f.remote.clone()).collect::<Vec<_>>()
+    );
+    assert!(!result.folders.iter().any(|f| f.remote == "Projects/Apollo"), "the old path is gone");
+    assert_eq!(changes(&imap), ["RENAME \"Projects/Apollo\" \"Apollo\""]);
+}
+
+#[test]
+fn a_move_the_server_won_t_take_is_said_and_asked_again_next_run() {
+    let imap = Fake::imap(deep_world());
+    let folders = synced_folders_of(&imap);
+    let apollo = folder_here(&folders, "Projects/Apollo");
+    imap.world().refuse = vec!["RENAME".into()];
+    let mut req = pushing(&imap, &folders, Vec::new());
+    req.push_only = true;
+    req.move_folders = vec![MoveFolder { folder: apollo, from: "Projects/Apollo".into(), to: String::new(), create: vec!["Apollo".into()] }];
+    let result = sync(&req);
+    assert_eq!(result.errors.len(), 1, "the owner is told it didn't go: {}", result.errors.join("; "));
+    assert!(result.renamed.is_empty() && result.moved_paths.is_empty());
+    assert_eq!((server_uids(&imap, "Projects/Apollo"), server_uids(&imap, "Projects/Apollo/2024")), (vec![1, 2], vec![1]), "nothing moved");
+    // The folder still waits, and is asked again once the server will take it.
+    imap.world().refuse = Vec::new();
+    let mut again = pushing(&imap, &folders, Vec::new());
+    again.push_only = true;
+    again.move_folders = vec![MoveFolder { folder: apollo, from: "Projects/Apollo".into(), to: String::new(), create: vec!["Apollo".into()] }];
+    let again = sync(&again);
+    assert_eq!((again.renamed.len(), sent(&imap, "RENAME")), (1, 2));
+    assert_eq!((server_uids(&imap, "Apollo"), server_uids(&imap, "Apollo/2024")), (vec![1, 2], vec![1]));
 }
 
 #[test]

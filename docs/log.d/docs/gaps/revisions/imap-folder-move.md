@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | Gap 2: a folder renamed or moved here is sent to its IMAP server with `RENAME`, taking the folders below it with it, so what isn't sent is now folder deletes, drafts, copies, imported mail, categories and importance |
