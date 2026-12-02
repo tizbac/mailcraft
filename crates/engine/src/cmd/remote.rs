@@ -968,7 +968,9 @@ pub(crate) fn note_created(s: &mut Session, id: Id) -> Result<(), CmdError> {
     let token = new_token(id, s.rev() ^ s.now().unsigned_abs().rotate_left(32));
     let mailbox = &mut s.mailbox;
     let made = mailbox.event_mut(id)?;
-    made.origin = Origin { account, ..Default::default() };
+    // (A meeting whose organizer is somebody else is theirs: what goes up is the owner's copy of
+    // it, with the owner's answer in it.)
+    made.origin = Origin { account, guest: made.origin.guest, ..Default::default() };
     // (A calendar server names the event by its UID, and the resource by the token.)
     if dav && made.uid.is_empty() {
         made.uid = token.clone();

@@ -1,0 +1,1 @@
+| 2026-12-02 | The row on accepting a request: on a calendar server account the answer makes the meeting on the calendar, since the server doesn't take an invitation onto it by itself; a meeting made that way is the organizer's, so their cancellation calls it off |

@@ -305,8 +305,10 @@ fn about(s: &Session, invitation: &Invitation) -> About {
 }
 
 /// Whether an account's server keeps the event.
+/// Whether the server has this meeting of its own. An event made here waits for the server to
+/// have it: until then its answer is written here, and goes up with it.
 fn on_server(s: &Session, id: Id) -> bool {
-    s.mailbox.event(id).is_some_and(|event| remote::keeper(&s.mailbox, &event.origin).is_some())
+    s.mailbox.event(id).is_some_and(|event| remote::keeper(&s.mailbox, &event.origin).is_some() && !event.origin.id.is_empty())
 }
 
 /// Whether an address is one of the owner's own.
@@ -411,6 +413,18 @@ fn served(s: &Session, account: Id) -> bool {
     s.mailbox.calendars.iter().any(|calendar| calendar.origin.account == account && remote::keeper(&s.mailbox, &calendar.origin).is_some())
 }
 
+/// The account's calendar on a calendar server that new events may go into: the one the owner is
+/// working in when the server lets it, else the first of the account's that does. A calendar
+/// server doesn't take an invitation onto the calendar by itself, so the owner's answer is what
+/// makes the meeting there (#209 D6). `None` when the account has no such calendar.
+fn dav_calendar(s: &Session, account: Id) -> Option<Id> {
+    let addable = |calendar: &mailcraft_model::Calendar| calendar.origin.account == account && remote::dav_addable(&s.mailbox, calendar.id);
+    if s.mailbox.calendar(s.view.in_calendar).is_some_and(addable) {
+        return Some(s.view.in_calendar);
+    }
+    s.mailbox.calendars.iter().find(|calendar| addable(calendar)).map(|calendar| calendar.id)
+}
+
 /// Whether a meeting is over: its end has passed, and for a series the end of its last occurrence.
 fn is_over(s: &Session, event: &Event) -> bool {
     let now = s.local_now();
@@ -498,8 +512,11 @@ fn blocked(s: &Session, invitation: &Invitation, about: About, event: &Event) ->
         return Some("past");
     }
     match kept {
-        Some(kept) if kept.origin.id.is_empty() || remote::writable(&s.mailbox, kept.calendar).is_err() => Some("readOnly"),
+        Some(kept) if remote::writable_for_new(&s.mailbox, kept.calendar).is_err() => Some("readOnly"),
         Some(_) => None,
+        // A calendar server doesn't take an invitation onto the calendar by itself: the owner's
+        // answer is what puts it there, when the server lets new events in (#209 D6).
+        None if dav_calendar(s, invitation.account).is_some() => None,
         // An account whose server keeps its calendar gets its meetings from there.
         None if served(s, invitation.account) => Some("calendar"),
         None => None,
@@ -614,7 +631,8 @@ fn invitation(s: &mut Session, v: &Value) -> CmdResult {
     });
     let removable = kind == "cancellation"
         && on_calendar.is_some_and(|on_calendar| {
-            let writable = remote::keeper(&s.mailbox, &on_calendar.origin).is_none() || remote::writable(&s.mailbox, on_calendar.calendar).is_ok();
+            let writable =
+                remote::keeper(&s.mailbox, &on_calendar.origin).is_none() || remote::writable_for_new(&s.mailbox, on_calendar.calendar).is_ok();
             may_call_off(s, &invitation, on_calendar) && writable
         });
     // Whether another time may be proposed with an answer: the organizer takes proposals (what
@@ -771,8 +789,11 @@ pub(super) fn respond(s: &mut Session, v: &Value) -> CmdResult {
         return Ok(json!({"message": invitation.message, "event": id, "response": response, "sent": send, "onServer": true, "deleted": deleted}));
     }
     // An account whose server keeps its calendar gets its meetings from there: one that hasn't
-    // come down yet is not made up here beside it, to be there twice later.
-    if served(s, invitation.account) {
+    // come down yet is not made up here beside it, to be there twice later. A calendar server
+    // doesn't take an invitation onto the calendar by itself, so there the answer is what makes
+    // the meeting there (#209 D6).
+    let dav = dav_calendar(s, invitation.account);
+    if served(s, invitation.account) && dav.is_none() {
         return Err(fail(
             "This meeting isn't on the account's calendar here yet: its server puts it there, and it hasn't come down. Answer it from the calendar once it shows.",
         ));
@@ -790,7 +811,9 @@ pub(super) fn respond(s: &mut Session, v: &Value) -> CmdResult {
         return Err(fail("This invitation has the ID of a meeting on your calendar but names another organizer, so it can't change that meeting."));
     }
     // On this computer: the meeting goes into a calendar here (declined, it doesn't, and comes
-    // out when it was there), and the organizer is written to when that is asked for.
+    // out when it was there), and the organizer is written to when that is asked for. For an
+    // account with a calendar server, it goes into one of that server's calendars, and the next
+    // Send/Receive gives it to the server.
     let owner = s.mailbox.account(invitation.account).or(s.mailbox.default_account()).cloned().ok_or_else(|| fail("the account is gone"))?;
     // Another time proposed with the answer: it goes to the organizer in the answer's place.
     let proposal = super::meeting::proposed(s, v, invitation.event.response_options.allow_proposals, send, response)?;
@@ -822,12 +845,25 @@ pub(super) fn respond(s: &mut Session, v: &Value) -> CmdResult {
                 About::Event(id) => Some(id),
                 _ => None,
             };
-            let calendar = match about.event().and_then(|id| s.mailbox.event(id)) {
-                Some(have) => have.calendar,
-                None => super::own_calendar_or_new(s)?,
+            let calendar = match (about.event().and_then(|id| s.mailbox.event(id)), dav) {
+                (Some(have), _) => have.calendar,
+                (None, Some(calendar)) => calendar,
+                (None, None) => super::own_calendar_or_new(s)?,
             };
-            let mut event =
-                Event { id: found.unwrap_or(0), calendar, origin: Origin::default(), uid: invitation.own_uid(), ..invitation.event.clone() };
+            let mut event = Event {
+                id: found.unwrap_or(0),
+                calendar,
+                // (One already here keeps where it came from: a meeting on its way to its server
+                // stays on its way, with the answer written into it.)
+                origin: found.and_then(|id| s.mailbox.event(id).map(|event| event.origin.clone())).unwrap_or_default(),
+                uid: invitation.own_uid(),
+                ..invitation.event.clone()
+            };
+            // A meeting made here out of an invitation is the organizer's: the owner's answer is
+            // what the owner adds to it, and only the organizer's word can change it after.
+            if dav.is_some() && found.is_none() {
+                event.origin.guest = invitation.event.organizer.as_ref().is_some_and(|who| !is_mine(s, who));
+            }
             // The owner's answer, in the list of people (where the owner is, or is added).
             let me = |who: &Attendee| who.address.email.trim().eq_ignore_ascii_case(owner.email.trim());
             let invited = event.attendees.len();
@@ -838,6 +874,14 @@ pub(super) fn respond(s: &mut Session, v: &Value) -> CmdResult {
             }
             event.show_as = if response == Response::Tentative { ShowAs::Tentative } else { ShowAs::Busy };
             event.reminder_minutes = event.reminder_minutes.or(s.prefs.default_reminder);
+            // A meeting made here for a calendar the server keeps: the server is to have it too.
+            let add = |s: &mut Session, event: Event| -> Result<Id, CmdError> {
+                let made = s.mailbox.add_event(event)?;
+                if dav.is_some() {
+                    remote::note_created(s, made)?;
+                }
+                Ok(made)
+            };
             Some(match about {
                 About::Event(id) => {
                     *s.mailbox.event_mut(id)? = event;
@@ -846,9 +890,9 @@ pub(super) fn respond(s: &mut Session, v: &Value) -> CmdResult {
                 // The occurrence becomes an event of its own, and the series leaves its day out.
                 About::Occurrence(series, day) => {
                     skip_day(s, series, day)?;
-                    s.mailbox.add_event(event)?
+                    add(s, event)?
                 }
-                About::Nothing => s.mailbox.add_event(event)?,
+                About::Nothing => add(s, event)?,
             })
         }
     };
@@ -1055,7 +1099,7 @@ fn remove_cancelled(s: &mut Session, v: &Value) -> CmdResult {
     }
     let kept = remote::keeper(&s.mailbox, &before.origin).is_some();
     if kept {
-        remote::writable(&s.mailbox, before.calendar)?;
+        remote::writable_for_new(&s.mailbox, before.calendar)?;
     }
     match about {
         // One day of a series: the series no longer has it.
