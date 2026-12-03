@@ -1001,7 +1001,8 @@ fn r7_a_whole_listing_that_empties_a_collection_keeps_no_token_so_the_next_run_l
 fn an_edit_that_drops_the_server_keeps_what_it_gave_as_the_mailboxs_own() {
     // (An account that loses its mail servers keeps its calendars and address books, as one of
     // them alone; it is a kind with no calendar server of its own that gives them up.)
-    for edit in [json!({"kind": "microsoft"})] {
+    {
+        let edit = json!({"kind": "microsoft"});
         let (mut s, id) = session();
         apply(&mut s, id, Some(listing()), vec![read(vec![change("a.ics", "\"1\"", &event("a", 2, "A"))], true, true, "")]);
         let event = s.mailbox.events.values().find(|e| e.title == "A").map(|e| e.id).unwrap();

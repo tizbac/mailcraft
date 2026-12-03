@@ -141,7 +141,7 @@ fn a_meeting_in_the_mail_asks_the_calendar_server_now() {
             signed_in: vec![HOME.into()],
             ..Default::default()
         };
-        send.send(DavDone { download, ..Default::default() }).unwrap();
+        send.send(DavDone { download }).unwrap();
         receive
     }));
     let day = mailcraft_time::Date::new(2026, 12, 1).unwrap();
