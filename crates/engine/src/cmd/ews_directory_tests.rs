@@ -414,3 +414,127 @@ fn a_result_for_no_user_name_is_not_one_for_the_account_s() {
     result.username = " DOMAIN\\ada ".into();
     assert!(apply_ews_directory(&mut s, &result).is_ok());
 }
+
+/// A full run reads the address books and to-dos too, and sends what was changed here of them.
+#[test]
+fn a_full_request_reads_contacts_and_tasks_and_sends_their_changes() {
+    let (mut s, account) = session();
+    // A contact made here in one of the account's address books, and a to-do made here.
+    crate::cmd::remote::apply_book_contacts(
+        &mut s,
+        &mailcraft_model::remote::ContactsDownload {
+            account,
+            email: ME.into(),
+            complete: true,
+            books: vec![mailcraft_model::remote::RemoteAddressBook { id: "book-1".into(), name: "Contacts".into(), rights: Rights::Edit }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let made = s
+        .run(
+            "people.new",
+            &json!({"first": "Wren", "emails": [{"value": "wren@example.org"}], "addressBook": "book-1", "addressBookAccount": account}),
+        )
+        .unwrap();
+    let contact = made["id"].as_u64().unwrap();
+    s.run("tasks.new", &json!({"title": "Send it", "account": account})).unwrap();
+    let whole = ews_directory_request(&s, account, Some(1_000), Some(2_000), Part::Whole, false).unwrap();
+    assert!(whole.contacts && whole.tasks, "a Send/Receive reads both");
+    assert!(whole.contact_changes.is_some_and(|upload| upload.ops.iter().any(|op| op.contact == contact)));
+    assert!(whole.task_changes.is_some_and(|upload| !upload.ops.is_empty()));
+    // A calendar-only read asks for neither.
+    let calendar = ews_directory_request(&s, account, Some(1_000), Some(2_000), Part::Calendar, true).unwrap();
+    assert!(!calendar.contacts && !calendar.tasks && calendar.contact_changes.is_none() && calendar.task_changes.is_none());
+}
+
+/// The contacts and to-dos a run brought are taken in as a Microsoft account's are, books and all.
+#[test]
+fn contacts_and_tasks_are_taken_in_as_a_microsoft_accounts_are() {
+    let (mut s, account) = session();
+    let result = EwsDirectoryResult {
+        account,
+        email: ME.into(),
+        url: URL.into(),
+        contacts: Some(mailcraft_model::remote::ContactsDownload {
+            account,
+            email: ME.into(),
+            complete: true,
+            books: vec![mailcraft_model::remote::RemoteAddressBook { id: "book-1".into(), name: "Team".into(), rights: Rights::Edit }],
+            contacts: vec![mailcraft_model::remote::RemoteContact {
+                id: "contact-1".into(),
+                display_name: "Grace Hopper".into(),
+                last: "Hopper".into(),
+                book: "Team".into(),
+                book_id: "book-1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        tasks: Some(mailcraft_model::remote_tasks::TasksDownload {
+            account,
+            email: ME.into(),
+            complete: true,
+            lists: vec![mailcraft_model::remote_tasks::RemoteTaskList { id: "list-1".into(), complete: true, shared: false }],
+            tasks: vec![mailcraft_model::remote_tasks::RemoteTask {
+                id: "task-1".into(),
+                list: "list-1".into(),
+                title: "Send it".into(),
+                ..Default::default()
+            }],
+        }),
+        ..Default::default()
+    };
+    let answer = apply_ews_directory(&mut s, &result).unwrap();
+    assert_eq!((answer["contacts"].clone(), answer["tasks"].clone()), (json!(1), json!(1)));
+    let contact = s.mailbox.contacts.values().find(|c| c.display_name == "Grace Hopper").expect("the contact");
+    assert_eq!((contact.origin.account, contact.origin.id.as_str(), contact.book_id.as_str()), (account, "contact-1", "book-1"));
+    assert!(s.mailbox.contact_books.iter().any(|b| b.account == account && b.id == "book-1"));
+    assert!(s.mailbox.tasks.values().any(|t| t.title == "Send it" && t.origin.account == account));
+}
+
+/// What the server made of a contact change settles it, and the contact knows where it is now.
+#[test]
+fn a_contact_change_answer_settles_what_was_sent() {
+    let (mut s, account) = session();
+    crate::cmd::remote::apply_book_contacts(
+        &mut s,
+        &mailcraft_model::remote::ContactsDownload {
+            account,
+            email: ME.into(),
+            complete: true,
+            books: vec![mailcraft_model::remote::RemoteAddressBook { id: "book-1".into(), name: "Contacts".into(), rights: Rights::Edit }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let made = s
+        .run(
+            "people.new",
+            &json!({"first": "Wren", "emails": [{"value": "wren@example.org"}], "addressBook": "book-1", "addressBookAccount": account}),
+        )
+        .unwrap();
+    let contact = made["id"].as_u64().unwrap();
+    let upload = crate::cmd::remote::book_contact_upload(&s, account).expect("a contact to send");
+    let op = upload.ops[0].clone();
+    let result = EwsDirectoryResult {
+        account,
+        email: ME.into(),
+        url: URL.into(),
+        contacts_uploaded: Some(mailcraft_model::remote::ContactsUploaded {
+            account,
+            email: ME.into(),
+            outcomes: vec![mailcraft_model::remote::ContactOutcome {
+                op,
+                result: mailcraft_model::remote::EventResult::Done,
+                remote: "contact-9".into(),
+                ..Default::default()
+            }],
+        }),
+        ..Default::default()
+    };
+    apply_ews_directory(&mut s, &result).unwrap();
+    let here = s.mailbox.contact(contact).expect("the contact");
+    assert_eq!((here.origin.account, here.origin.id.as_str()), (account, "contact-9"));
+    assert!(s.mailbox.book_contact_changes.iter().all(|change| change.contact != contact), "settled, not sent again");
+}

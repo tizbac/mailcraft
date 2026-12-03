@@ -47,6 +47,10 @@ pub enum DistinguishedFolder {
     ServerFailures,
     /// The default calendar.
     Calendar,
+    /// The default contacts folder.
+    Contacts,
+    /// The default tasks folder.
+    Tasks,
     /// The top of the personal archive (`archiveroot`), Exchange 2010 SP1 and later.
     ArchiveRoot,
     /// The top of the archive's mail folders (`archivemsgfolderroot`), Exchange 2010 SP1 and later.
@@ -80,6 +84,8 @@ impl DistinguishedFolder {
             Self::ArchiveDeletedItems => "archivedeleteditems",
             Self::ArchiveInbox => "archiveinbox",
             Self::Calendar => "calendar",
+            Self::Contacts => "contacts",
+            Self::Tasks => "tasks",
         }
     }
 }

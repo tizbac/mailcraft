@@ -308,3 +308,68 @@ fn an_exchange_conflict_is_never_put_over_and_is_told_as_one() {
     assert_eq!(outcome.status, 412, "the engine holds it and asks the owner");
     assert!(outcome.error.contains("changed on the server"), "{}", outcome.error);
 }
+
+/// An exchange that records the one request and answers a `DeleteItem` with success.
+struct Recording {
+    body: Mutex<String>,
+}
+
+impl crate::http::HttpExchange for Recording {
+    fn exchange(&self, request: &crate::http::HttpRequest) -> impl Future<Output = Result<crate::http::HttpResponse, crate::http::TransportError>> {
+        *self.body.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = String::from_utf8_lossy(request.body()).into_owned();
+        let body = crate::standin::response(
+            "DeleteItem",
+            r#"<m:DeleteItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:DeleteItemResponseMessage>"#,
+        );
+        ready(Ok(crate::http::HttpResponse::new(200, body.into_bytes())))
+    }
+}
+
+#[test]
+fn a_contact_deletion_goes_as_a_delete_item_and_needs_no_card() {
+    let recording = Recording { body: Mutex::new(String::new()) };
+    let client = crate::Client::new("http://127.0.0.1/EWS/Exchange.asmx", crate::Secret::new("test")).unwrap();
+    let request = mailcraft_model::sync::EwsDirectoryRequest {
+        account: 1,
+        email: "ada@example.org".into(),
+        url: "http://127.0.0.1/EWS/Exchange.asmx".into(),
+        contact_changes: Some(mailcraft_model::remote::ContactsUpload {
+            account: 1,
+            email: "ada@example.org".into(),
+            ops: vec![mailcraft_model::remote::ContactOp {
+                kind: mailcraft_model::remote::ContactChangeKind::Delete,
+                contact: 7,
+                remote: "contact-id".into(),
+                ..Default::default()
+            }],
+        }),
+        ..Default::default()
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let result = crate::standin::block_on(sync_directory(&client, &recording, &request, &cancel, &mut |_| true)).unwrap();
+    assert_eq!(result.contacts_uploaded.as_ref().unwrap().outcomes[0].result, mailcraft_model::remote::EventResult::Done);
+    let body = recording.body.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    assert!(body.contains("<m:DeleteItem") && body.contains("contact-id"), "{body}");
+}
+
+#[test]
+fn a_contact_from_a_vcard_keeps_its_people_and_places() {
+    let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Grace Hopper\r\nN:Hopper;Grace;;;\r\nEMAIL;TYPE=WORK:grace@example.org\r\nTEL;TYPE=CELL:+1 555 0100\r\nEND:VCARD\r\n";
+    let contact = contact_from_card(card).unwrap();
+    assert_eq!(contact.display_name, "Grace Hopper");
+    assert_eq!(contact.last, "Hopper");
+    assert_eq!(contact.emails[0].value, "grace@example.org");
+    assert_eq!(contact.phones[0].value, "+1 555 0100");
+}
+
+#[test]
+fn a_task_patch_becomes_a_to_do() {
+    let op = mailcraft_model::remote_tasks::TaskOp {
+        kind: mailcraft_model::remote_tasks::TaskOpKind::Create,
+        patch: mailcraft_model::TaskPatch { title: Some("Send it".into()), importance: Some(Importance::Low), ..Default::default() },
+        ..Default::default()
+    };
+    let task = task_from_patch(&op);
+    assert_eq!(task.title, "Send it");
+    assert_eq!(task.importance, Importance::Low);
+}

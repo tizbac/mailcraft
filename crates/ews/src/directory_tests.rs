@@ -23,7 +23,7 @@ fn find_items(items: &str) -> ItemsPage {
         "FindItem",
         &format!("<m:RootFolder IncludesLastItemInRange=\"true\" TotalItemsInView=\"1\"><t:Items>{items}</t:Items></m:RootFolder>"),
     );
-    FindItems::new("folder", 0, 100).answer(&reply).unwrap()
+    FindItems::new(Kind::Calendar, "folder", 0, 100).answer(&reply).unwrap()
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn a_calendar_item_is_read_as_an_event() {
          </t:CalendarItem>",
     );
     assert!(page.last);
-    let event = &page.items[0];
+    let Item::Event(event) = &page.items[0] else { panic!("an event") };
     assert_eq!(event.id, "event-1");
     assert_eq!(event.title, "Budget review");
     assert_eq!(event.start, mailcraft_time::iso_to_timestamp("2026-10-12T13:00:00Z", 0).unwrap());
@@ -82,7 +82,7 @@ fn an_all_day_event_keeps_the_instant_and_the_day_of_its_zone() {
          <t:IsAllDayEvent>true</t:IsAllDayEvent><t:CalendarItemType>Single</t:CalendarItemType><t:UID>uid-2</t:UID>\
          <t:StartTimeZone Id=\"W. Europe Standard Time\" Name=\"W. Europe Standard Time\"/></t:CalendarItem>",
     );
-    let event = page.items.first().unwrap();
+    let Some(Item::Event(event)) = page.items.first() else { panic!("an event") };
     assert!(event.all_day);
     assert_eq!(event.start_zone, "W. Europe Standard Time");
     assert_eq!((event.start, event.end), (1_795_388_400, 1_795_474_800), "the instants the server gave");
@@ -185,7 +185,10 @@ fn series(pattern: &str) -> RemoteEvent {
          <t:CalendarItemType>RecurringMaster</t:CalendarItemType><t:Recurrence>{pattern}<t:NoEndRecurrence><t:StartDate>2026-10-12Z</t:StartDate>\
          </t:NoEndRecurrence></t:Recurrence></t:CalendarItem>"
     ));
-    page.items.into_iter().next().unwrap()
+    match page.items.into_iter().next() {
+        Some(Item::Event(event)) => *event,
+        _ => panic!("an event"),
+    }
 }
 
 #[test]

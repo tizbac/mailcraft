@@ -157,9 +157,14 @@ pub fn ews_directory_request(
         mailbox: if a.is_shared() { a.email.clone() } else { String::new() },
         trusted: server.trusted.clone(),
         calendars: true,
+        contacts: whole,
+        tasks: whole,
         from,
         to,
         changes,
+        shared: Vec::new(),
+        contact_changes: whole.then(|| super::remote::book_contact_upload(s, account)).flatten(),
+        task_changes: whole.then(|| super::tasks_remote::task_upload(&s.mailbox, account).ok().filter(|upload| !upload.ops.is_empty())).flatten(),
         background,
     })
 }
@@ -190,7 +195,11 @@ pub fn apply_ews_directory(s: &mut Session, result: &EwsDirectoryResult) -> CmdR
     let parts = result.calendars.iter().map(|list| (list.account, list.email.as_str()));
     let parts = parts
         .chain(result.events.iter().map(|download| (download.account, download.email.as_str())))
-        .chain(result.uploaded.iter().map(|uploaded| (uploaded.account, uploaded.email.as_str())));
+        .chain(result.uploaded.iter().map(|uploaded| (uploaded.account, uploaded.email.as_str())))
+        .chain(result.contacts.iter().map(|download| (download.account, download.email.as_str())))
+        .chain(result.tasks.iter().map(|download| (download.account, download.email.as_str())))
+        .chain(result.contacts_uploaded.iter().map(|uploaded| (uploaded.account, uploaded.email.as_str())))
+        .chain(result.tasks_uploaded.iter().map(|uploaded| (uploaded.account, uploaded.email.as_str())));
     if other(result.account, &result.email) || parts.clone().any(|(account, email)| other(account, email)) {
         return Err(failed!("this directory was for another account, not for {name}", name = a.name));
     }
@@ -199,7 +208,7 @@ pub fn apply_ews_directory(s: &mut Session, result: &EwsDirectoryResult) -> CmdR
     }
     let account = result.account;
     let mut said: Vec<String> = result.errors.clone();
-    let mut counts = json!({"updated": 0, "calendars": 0, "events": 0});
+    let mut counts = json!({"updated": 0, "calendars": 0, "events": 0, "contacts": 0, "tasks": 0});
     let mut uploaded = false;
     if let Some(outcomes) = &result.uploaded {
         match super::remote::apply_event_outcomes(s, outcomes) {
@@ -211,9 +220,48 @@ pub fn apply_ews_directory(s: &mut Session, result: &EwsDirectoryResult) -> CmdR
             Err(e) => said.push(e.to_string()),
         }
     }
+    if let Some(outcomes) = &result.contacts_uploaded {
+        match super::remote::apply_book_contact_outcomes(s, outcomes) {
+            Ok(applied) => {
+                uploaded = uploaded || !outcomes.outcomes.is_empty();
+                counts["updated"] = json!(counts["updated"].as_u64().unwrap_or(0).saturating_add(applied.as_u64().unwrap_or(0)));
+            }
+            Err(e) => said.push(e.to_string()),
+        }
+    }
+    if let Some(outcomes) = &result.tasks_uploaded {
+        match super::tasks_remote::apply_task_changes(s, outcomes) {
+            Ok(applied) => {
+                uploaded = uploaded || !outcomes.outcomes.is_empty();
+                said.extend(applied.messages.iter().cloned());
+                counts["updated"] = json!(
+                    counts["updated"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_add(u64::try_from(applied.added + applied.updated + applied.removed).unwrap_or(0))
+                );
+            }
+            Err(e) => said.push(e.to_string()),
+        }
+    }
     if let Some(list) = &result.calendars {
         let applied = super::remote::apply_calendars(s, list)?;
         counts["calendars"] = applied.get("added").cloned().unwrap_or_else(|| json!(0));
+    }
+    if let Some(download) = &result.contacts {
+        match super::remote::apply_book_contacts(s, download) {
+            Ok(applied) => counts["contacts"] = applied.get("added").cloned().unwrap_or_else(|| json!(0)),
+            Err(e) => said.push(e.to_string()),
+        }
+    }
+    if let Some(download) = &result.tasks {
+        match super::tasks_remote::apply_tasks(s, download) {
+            Ok(applied) => {
+                said.extend(applied.messages.iter().cloned());
+                counts["tasks"] = json!(applied.added);
+            }
+            Err(e) => said.push(e.to_string()),
+        }
     }
     let mut events = 0usize;
     // (Calendars the merge refused: what is said of them is beside what is only told.)
@@ -231,7 +279,7 @@ pub fn apply_ews_directory(s: &mut Session, result: &EwsDirectoryResult) -> CmdR
         }
     }
     counts["events"] = json!(events);
-    if uploaded || result.calendars.is_some() || !result.events.is_empty() {
+    if uploaded || result.calendars.is_some() || !result.events.is_empty() || result.contacts.is_some() || result.tasks.is_some() {
         s.mailbox_changed();
     }
     said.truncate(20);
@@ -239,6 +287,8 @@ pub fn apply_ews_directory(s: &mut Session, result: &EwsDirectoryResult) -> CmdR
         "account": account,
         "calendars": counts["calendars"],
         "events": counts["events"],
+        "contacts": counts["contacts"],
+        "tasks": counts["tasks"],
         "updated": counts["updated"],
         "refused": refused,
         "errors": said,

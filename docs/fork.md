@@ -58,20 +58,19 @@ create), so a server's newer copy is never put over; the tests are in
 
 ### Exchange server accounts (upstream's #252, #962, #1274)
 
-The desktop keeps an Exchange server account's calendars in step both ways: changes made here go
-up before the read (`crates/ews/src/directory_run.rs`), then the calendars come down
-(`crates/engine/src/cmd/ews_directory.rs`, `crates/ui-egui/src/ews_calendar.rs`). **Writes are
-conditional, as DAV's are**: an update or a deletion carries the `ChangeKey` the change was made
-on, with `ConflictResolution=NeverOverwrite`, so a copy the server changed since is answered
-`ErrorIrresolvableConflict`, never put over. The engine holds it and asks the owner which copy to
-keep, exactly as for DAV (`sync.davConflicts`, `sync.davResolve`, `Prefs::dav_conflicts`), and an
-update the server refused is no longer taken as done (`directory::updated`). An Exchange server
+The desktop keeps an Exchange server account's calendars, address books and to-do lists in step
+both ways: changes made here go up before the read (`crates/ews/src/directory_run.rs`), then the
+calendars, books and lists come down (`crates/engine/src/cmd/ews_directory.rs`,
+`crates/ui-egui/src/ews_calendar.rs`). **Writes are conditional, as DAV's are**: an update or a
+deletion carries the `ChangeKey` the change was made on, with `ConflictResolution=NeverOverwrite`,
+so a copy the server changed since is answered `ErrorIrresolvableConflict`, never put over. The
+engine holds it and asks the owner which copy to keep, exactly as for DAV
+(`sync.davConflicts`, `sync.davResolve`, `Prefs::dav_conflicts`), and an update the server refused
+is no longer taken as done (`directory::updated`). A contact goes into the address book it is in
+(`people.new` `addressBook`, `people.addressBooks`), and a to-do into its list. An Exchange server
 account has no CalDAV or CardDAV server beside it: `dav_account::may_have` keeps it out of the
-calendar-server settings.
-
-**Not here yet:** the Exchange server's address books and to-do lists (upstream kept calendars
-only, and the fork's own work for the other two is being put back on top of it). Its card in File ›
-Info says its calendars come from the Exchange server.
+calendar-server settings, and its card in File › Info says its calendars, contacts and tasks come
+from the Exchange server.
 
 The same accounts' mail is the fork's own too: a page of changes is taken in whole rather than cut
 (`crates/ews/src/hierarchy.rs`, `crates/ews/src/run.rs`), a page of fifty thousand read states is
@@ -164,9 +163,6 @@ screen changed), and a signed APK into `dist/release/` as [android.md](android.m
 - **Address books on a calendar server are read on the phone only, and nothing is sent up**: the
   desktop does not read CardDAV books yet, and contacts made or changed on either platform are not
   written back to a CardDAV server. Calendars are both ways; contacts are the next part of #209.
-- **An Exchange server account's address books and to-do lists are not kept in step yet**: its
-  calendars are both ways, but the fork's own work for its contacts and tasks is still to be put
-  back on top of upstream's calendars-only implementation.
 - A Teams meeting (`online`) is Microsoft's to make, never a calendar server's.
 - A series' exception is written into the document the server sent; a mailbox without the
   documents kept (no file, or let go of for room) leaves the day's change waiting for the read

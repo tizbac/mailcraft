@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! People: contacts.
 
-use mailcraft_model::{AccountChoice, Address, Contact, Id, Labeled, Mailbox, PostalAddress, clean_name};
+use mailcraft_model::{AccountChoice, Address, Contact, Id, Labeled, Mailbox, PostalAddress, Rights, clean_name};
 use mailcraft_time::Date;
 use serde_json::{Value, json};
 
 use super::contacts_remote;
+use super::remote;
 use super::tasks::kept_at;
 use super::{bad, done, fail, needs_message};
 use crate::session::parse_enum;
@@ -27,6 +28,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("people.edit", "Edit Contact", "Contact", edit)
             .params(r#"{"id"?: number, …the fields of people.new}"#)
             .selection(needs_changeable_contact),
+        CommandSpec::new("people.addressBooks", "List Address Books", "People", address_books)
+            .pure()
+            .params(r#"{} — the address books the accounts' servers list: {"books": [{"account", "accountName", "id", "name", "rights": "freeBusy"|"read"|"edit"}]}"#),
         CommandSpec::new("people.delete", "Delete", "Home › Delete", delete).params(ONE).selection(needs_changeable_contact),
         CommandSpec::new("people.select", "Select Contact", "People", select).pure().params(r#"{"id": number | null} (null selects nothing; anything else that isn't an id is refused)"#),
         CommandSpec::new("people.get", "Get Contact", "People", get).pure().params(ONE),
@@ -63,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 const ONE: &str = r#"{"id"?: number} (default: the selected contact). An `id` that names nothing (null, text, 0, a fraction) is refused"#;
-const CONTACT: &str = r#"{"first"?: string, "last"?: string, "displayName"?: string, "company"?: string, "title"?: string, "department"?: string, "nickname"?: string, "email"?: string (primary) | "emails"?: [{"label", "value"}], "phone"?: string | "phones"?: [{"label", "value"}], "address"?: {"label", "street", "city", "region", "postalCode", "country"}, "website"?: string, "birthday"?: "YYYY-MM-DD" | null, "notes"?: string, "categories"?: [string], "favorite"?: bool, "keys"?: [{"keep": number (the card's key at that place, as people.get lists them)} | {"data": base64 (a Public key from a file: an X.509 certificate for mail or an OpenPGP Public key; a private key is refused)}] (the card's keys afterwards, in order; what isn't kept goes), "keepAddressList"?: bool (people.new only: true keeps an address list People shows in view, as Add to Contacts on its card does; by default People shows the contacts), "folder"?: number (people.new only: the contacts folder it goes in, 0 for On this computer; default: the folder the list shows alone (view.peopleFolder); else with one account that keeps contacts, its main folder; with more, the account the list shows, else the folder last used)} — in a folder an account's server keeps, it goes to the server too (people.get says "notSent" until it has, and "localOnly": {"emails", "phones", "addresses", "websites": [index]} for the entries its server has no place for, which stay on this computer; nothing is ever refused for that); the list moves to show it"#;
+const CONTACT: &str = r#"{"first"?: string, "last"?: string, "displayName"?: string, "company"?: string, "title"?: string, "department"?: string, "nickname"?: string, "email"?: string (primary) | "emails"?: [{"label", "value"}], "phone"?: string | "phones"?: [{"label", "value"}], "address"?: {"label", "street", "city", "region", "postalCode", "country"}, "website"?: string, "birthday"?: "YYYY-MM-DD" | null, "notes"?: string, "categories"?: [string], "favorite"?: bool, "keys"?: [{"keep": number (the card's key at that place, as people.get lists them)} | {"data": base64 (a Public key from a file: an X.509 certificate for mail or an OpenPGP Public key; a private key is refused)}] (the card's keys afterwards, in order; what isn't kept goes), "keepAddressList"?: bool (people.new only: true keeps an address list People shows in view, as Add to Contacts on its card does; by default People shows the contacts), "folder"?: number (people.new only: the contacts folder it goes in, 0 for On this computer; default: the folder the list shows alone (view.peopleFolder); else with one account that keeps contacts, its main folder; with more, the account the list shows, else the folder last used), "addressBook"?: string (people.new only: the id of an address book of people.addressBooks; default: the folder above), "addressBookAccount"?: number (the account that book belongs to, when two name the same id)} — in a folder an account's server keeps, it goes to the server too (people.get says "notSent" until it has, and "localOnly": {"emails", "phones", "addresses", "websites": [index]} for the entries its server has no place for, which stay on this computer; nothing is ever refused for that); the list moves to show it"#;
 
 fn needs_contact(s: &Session) -> Option<&'static str> {
     if s.sel.contact.is_none() { Some("select a contact first") } else { None }
@@ -190,6 +194,31 @@ fn own_target(s: &Session, v: &Value) -> Result<Id, CmdError> {
     Ok(id)
 }
 
+/// Whether `contact` may be changed here, saying why when it may not. An address-book contact (an
+/// Exchange server's book) follows the rights the server gave that book; one in a contacts folder
+/// follows its folder's.
+fn writable_contact(s: &Session, contact: &Contact) -> Result<(), CmdError> {
+    if contact.origin.account == 0 {
+        return Ok(());
+    }
+    if contact.book_id.is_empty() {
+        return contacts_remote::changeable(&s.mailbox, contact);
+    }
+    match s.mailbox.contact_books.iter().find(|book| book.account == contact.origin.account && book.id == contact.book_id) {
+        Some(book) if book.rights != Rights::Edit => Err(failed!(
+            "The address book \"{name}\" can only be read: the server hasn't given this account permission to change its contacts.",
+            name = book.name
+        )),
+        // The server no longer lists this book. A change would be lost, and the next read would
+        // put the server's copy back; say so instead of changing it here alone.
+        None => Err(failed!(
+            "The address book \"{name}\" is no longer available. Send/Receive may bring it back, and the contact can be changed then.",
+            name = contact.book.trim()
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 fn line(v: &Value, k: &str) -> Option<String> {
     p::str(v, k).map(|t| t.replace(['\r', '\n'], " ").trim().chars().take(300).collect())
 }
@@ -297,7 +326,7 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
     if c.name().is_empty() {
         return Err(bad("a contact needs a name, a company or an e-mail address"));
     }
-    let folder = contacts_remote::new_contact_folder(s, v)?;
+    let mut folder = contacts_remote::new_contact_folder(s, v)?;
     c.folder = folder;
     c.origin.account = contacts_remote::home(&s.mailbox, folder).map_or(0, |f| f.account);
     // Its categories take the spelling of the list its account's items use (one made here is
@@ -305,8 +334,29 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
     if p::strings(v, "categories").is_some() {
         c.categories = super::category::spelled_all(s, c.origin.account, &c.categories, &[], c.origin.account)?;
     }
+    let book = p::str(v, "addressBook").map(str::trim).filter(|id| !id.is_empty());
+    let book_account = p::id(v, "addressBookAccount").unwrap_or(0);
+    if let Some(book) = book {
+        let found = s
+            .mailbox
+            .contact_books
+            .iter()
+            .find(|known| known.id == book && (book_account == 0 || known.account == book_account))
+            .filter(|known| known.rights.can_edit())
+            .cloned()
+            .ok_or_else(|| bad("that address book can't be written to"))?;
+        c.book = found.name;
+        c.book_id = found.id;
+        c.origin.account = found.account;
+        // An address-book contact is not in a contacts folder of this mailbox.
+        folder = 0;
+        c.folder = 0;
+    }
+    c.uid = super::remote::new_token(0, s.rev() ^ s.now().unsigned_abs().rotate_left(56));
     let id = s.mailbox.add_contact(c);
-    contacts_remote::note_contact(&mut s.mailbox, id, None)?;
+    if book.is_none() {
+        contacts_remote::note_contact(&mut s.mailbox, id, None)?;
+    }
     s.mailbox.contact_place = Some(folder);
     s.sel.contact = Some(id);
     // Made from an address list's card, the list stays, and the card says they are in the
@@ -316,7 +366,7 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
     } else {
         reveal(s, id);
     }
-    Ok(json!({"id": id, "folder": folder}))
+    Ok(json!({"id": id, "folder": folder, "addressBook": book}))
 }
 
 fn edit(s: &mut Session, v: &Value) -> CmdResult {
@@ -324,6 +374,7 @@ fn edit(s: &mut Session, v: &Value) -> CmdResult {
     let server = contacts_remote::server_copy(&s.mailbox, id);
     let mut c = s.mailbox.contact(id).cloned().ok_or_else(|| fail("the contact is gone"))?;
     let had = c.categories.clone();
+    writable_contact(s, &c)?;
     apply(&mut c, v)?;
     if c.name().is_empty() {
         return Err(fail("a contact needs a name, a company or an e-mail address"));
@@ -334,8 +385,12 @@ fn edit(s: &mut Session, v: &Value) -> CmdResult {
     // The owner's edit confirms a contact an agent made or gave an address (#891); an agent's
     // edit doesn't, and leaves it as it was.
     c.by_agent = s.agent.is_some() && c.by_agent;
-    *s.mailbox.contact_mut(id)? = c;
-    contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    let in_a_book = !c.book_id.is_empty();
+    *s.mailbox.contact_mut(id)? = c.clone();
+    if !in_a_book {
+        contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    }
+    remote::note_book_contact_changed(&mut s.mailbox, &c, mailcraft_model::remote::ContactChangeKind::Update);
     Ok(json!({"id": id}))
 }
 
@@ -374,8 +429,11 @@ fn delete(s: &mut Session, v: &Value) -> CmdResult {
     let order = sorted(s, &s.view.people_search);
     let at = order.iter().position(|x| *x == id);
     let server = contacts_remote::server_copy(&s.mailbox, id);
+    let in_a_book = s.mailbox.contact(id).is_some_and(|c| !c.book_id.is_empty());
     s.mailbox.remove_contact(id)?;
-    contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    if !in_a_book {
+        contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    }
     if s.sel.contact == Some(id) {
         s.sel.contact = at.and_then(|i| order.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| order.get(j)))).copied();
     }
@@ -441,6 +499,21 @@ fn list(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"account": account.code(), "contacts": items}))
 }
 
+fn address_books(s: &mut Session, _: &Value) -> CmdResult {
+    let books: Vec<Value> = s
+        .mailbox
+        .contact_books
+        .iter()
+        .filter_map(|book| {
+            let account = s.mailbox.account(book.account)?;
+            Some(json!({
+                "account": book.account, "accountName": account.email, "id": book.id, "name": book.name, "rights": book.rights,
+            }))
+        })
+        .collect();
+    Ok(json!({"books": books}))
+}
+
 fn search(s: &mut Session, v: &Value) -> CmdResult {
     s.view.people_search = p::req_str(v, "query")?.chars().filter(|c| !c.is_control()).take(200).collect();
     Ok(json!({"query": s.view.people_search, "found": sorted(s, &s.view.people_search).len()}))
@@ -476,7 +549,11 @@ fn categorize(s: &mut Session, v: &Value) -> CmdResult {
         c.categories.push(spelling);
     }
     let categories = c.categories.clone();
-    contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    let contact = c.clone();
+    if contact.book_id.is_empty() {
+        contacts_remote::note_contact(&mut s.mailbox, id, server)?;
+    }
+    remote::note_book_contact_changed(&mut s.mailbox, &contact, mailcraft_model::remote::ContactChangeKind::Update);
     Ok(json!({"id": id, "categories": categories}))
 }
 

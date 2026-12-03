@@ -984,6 +984,11 @@ impl Account {
 
     /// Whether Microsoft keeps its to-dos: it signs in with Microsoft and is not a shared mailbox.
     pub fn keeps_tasks(&self) -> bool {
+        // (An Exchange server account keeps its to-dos through Exchange Web Services, a shared
+        // mailbox of one under its own account too.)
+        if self.kind == AccountKind::Exchange {
+            return true;
+        }
         !self.is_shared() && self.kind != AccountKind::Jmap && self.oauth.as_ref().is_some_and(|o| o.provider == OAuthProvider::Microsoft)
     }
 
