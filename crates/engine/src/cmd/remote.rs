@@ -737,6 +737,9 @@ pub fn contact_from_remote(remote: &RemoteContact) -> Contact {
         birthday: remote.birthday,
         notes: remote.notes.clone(),
         categories: remote.categories.clone().unwrap_or_default(),
+        uid: remote.uid.clone(),
+        book: remote.book.clone(),
+        book_id: remote.book_id.clone(),
         origin: Origin { account: 0, id: remote.id.clone(), change_key: remote.change_key.clone(), ..Default::default() },
         ..Default::default()
     }
@@ -842,7 +845,7 @@ pub(crate) fn room_for_change(mailbox: &Mailbox) -> Result<(), CmdError> {
 
 /// A mark for a new event ([`EventChange::token`]), in the shape of a GUID: no two the same,
 /// whenever and wherever they were made.
-fn new_token(event: Id, salt: u64) -> String {
+pub(crate) fn new_token(event: Id, salt: u64) -> String {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let mix = |mut x: u64| {
         x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -3636,6 +3639,121 @@ pub fn merge_contacts(mailbox: &mut Mailbox, download: &ContactsDownload) -> Res
     super::contacts_remote::merge_contacts(mailbox, download)
 }
 
+/// Take in the contacts of address books a host downloaded ([`merge_book_contacts`]). Not an undo
+/// step, as [`apply_events`].
+pub fn apply_book_contacts(s: &mut Session, download: &ContactsDownload) -> CmdResult {
+    let books = s.mailbox.contact_books.clone();
+    let merged = merge_book_contacts(&mut s.mailbox, download)?;
+    if merged.changed() || s.mailbox.contact_books != books {
+        s.mailbox_changed();
+    }
+    Ok(merged.json(download.complete))
+}
+
+/// Take in the contacts of the address books a server lists, and the books themselves. A contact
+/// made here and the server's copy of it are the same even when their URLs differ: the vCard
+/// `UID` is the identity the format gives it.
+pub fn merge_book_contacts(mailbox: &mut Mailbox, download: &ContactsDownload) -> Result<Merged, CmdError> {
+    use mailcraft_model::remote::{ContactChangeKind, MAX_CONTACTS};
+    let account = owner(mailbox, download.account, &download.email)?.id;
+    let mut merged = Merged::default();
+    let by_uid: HashMap<(String, String), Id> = mailbox
+        .contacts
+        .values()
+        .filter(|contact| contact.origin.account == account && !contact.uid.is_empty())
+        .map(|contact| ((contact.book_id.clone(), contact.uid.clone()), contact.id))
+        .collect();
+    // A change waiting to be sent is what this contact is from here on. A download that still
+    // shows the server's older copy must not put it back over the edit, or make a deleted one
+    // reappear.
+    let pending: HashMap<String, ContactChangeKind> = mailbox
+        .book_contact_changes
+        .iter()
+        .filter(|change| change.account == account)
+        .map(|change| (contact_key(&change.remote).to_string(), change.kind))
+        .collect();
+    let mut known: HashMap<String, Id> = HashMap::new();
+    let mut extra: Vec<Id> = Vec::new();
+    for contact in mailbox.contacts.values().filter(|contact| contact.origin.account == account && !contact.origin.id.is_empty()) {
+        extra.extend(known.insert(contact_key(&contact.origin.id).to_string(), contact.id));
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for remote in download.contacts.iter().take(MAX_CONTACTS) {
+        let mut remote = remote.clone();
+        remote.tidy();
+        remote.id = contact_key(&remote.id).to_string();
+        if remote.id.is_empty() || !seen.insert(remote.id.clone()) {
+            merged.skipped += 1;
+            continue;
+        }
+        if pending.contains_key(contact_key(&remote.id)) {
+            continue;
+        }
+        let mut fresh = contact_from_remote(&remote);
+        if fresh.name().is_empty() {
+            merged.skipped += 1;
+            continue;
+        }
+        fresh.origin.account = account;
+        let same = known.get(&remote.id).copied().or_else(|| {
+            by_uid.get(&(remote.book_id.clone(), fresh.uid.clone())).copied().or_else(|| {
+                by_uid.iter().find(|((book, uid), _)| uid == &fresh.uid && (book.is_empty() || remote.book_id.is_empty())).map(|(_, id)| *id)
+            })
+        });
+        match same.and_then(|id| mailbox.contact(id)) {
+            Some(old) => {
+                fresh.id = old.id;
+                fresh.categories = old.categories.clone();
+                fresh.favorite = old.favorite;
+                if fresh.uid.is_empty() {
+                    fresh.uid = old.uid.clone();
+                }
+                if fresh.book.is_empty() {
+                    fresh.book = old.book.clone();
+                }
+                if fresh.book_id.is_empty() {
+                    fresh.book_id = old.book_id.clone();
+                }
+                if *old == fresh {
+                    merged.unchanged += 1;
+                } else if let Ok(contact) = mailbox.contact_mut(fresh.id) {
+                    *contact = fresh;
+                    merged.updated += 1;
+                }
+            }
+            None => {
+                mailbox.add_contact(fresh);
+                merged.added += 1;
+            }
+        }
+    }
+    if !download.books.is_empty() || download.complete {
+        mailbox.contact_books.retain(|book| book.account != account);
+        for book in &download.books {
+            mailbox.contact_books.push(mailcraft_model::ContactBook {
+                account,
+                id: book.id.clone(),
+                name: book.name.chars().take(mailcraft_model::MAX_NAME).collect(),
+                rights: book.rights,
+            });
+        }
+    }
+    if download.complete && download.contacts.len() <= MAX_CONTACTS {
+        let gone: Vec<Id> = known
+            .iter()
+            .filter(|(remote, id)| !seen.contains(*remote) && mailbox.contact(**id).is_some_and(|contact| contact.origin.id == **remote))
+            .map(|(_, id)| *id)
+            .chain(extra)
+            .collect();
+        for id in gone {
+            if mailbox.remove_contact(id).is_ok() {
+                merged.removed += 1;
+            }
+        }
+    }
+    Ok(merged)
+}
+
 /// The local zone's offset at an instant, as the session's clock has it.
 pub(crate) fn offset_of(s: &Session) -> impl Fn(Timestamp) -> i32 + use<> {
     // The zone the calendar is shown in, which is the one the mailbox's times are by.
@@ -4102,6 +4220,100 @@ fn apply_event_changes_command(s: &mut Session, v: &Value) -> CmdResult {
     let uploaded: EventsUploaded = serde_json::from_value(result)
         .map_err(|e| bad(format!("`result`: {}", e.to_string().chars().filter(|c| !c.is_control()).take(MAX_SHOWN).collect::<String>())))?;
     Ok(apply_event_outcomes(s, &uploaded)?.json())
+}
+
+/// The same resource, however a server spells its address: a write may be answered with the
+/// whole address and a download may give only the path, and the two are the same resource.
+/// Keeping the full spelling as the identity is how a just-sent item became a second copy on the
+/// next read.
+fn resource_key(id: &str) -> &str {
+    match id.split_once("://") {
+        Some((_, rest)) => rest.find('/').map(|at| &rest[at..]).unwrap_or(rest),
+        None => id,
+    }
+}
+
+/// [`resource_key`] for a contact.
+pub(crate) fn contact_key(id: &str) -> &str {
+    resource_key(id)
+}
+
+/// Note a change to `contact` for its server. A pending change to the same resource is replaced,
+/// so editing twice before a sync sends the latest copy once. A creation that has not got a URL
+/// yet needs no note: the contact itself is what an upload sends.
+pub fn note_book_contact_changed(mailbox: &mut Mailbox, contact: &Contact, kind: mailcraft_model::remote::ContactChangeKind) {
+    use mailcraft_model::remote::{ContactChange, ContactChangeKind, MAX_CONTACT_CHANGES};
+    let account = contact.origin.account;
+    // A contact of a contacts folder (not an address book) is `contacts_remote`'s to note.
+    if account == 0 || contact.origin.id.is_empty() || contact.book_id.is_empty() {
+        return;
+    }
+    let key = contact_key(&contact.origin.id);
+    // One change per resource: editing twice before a sync sends the latest copy once, and a
+    // deletion replaces an edit that has not gone out.
+    mailbox.book_contact_changes.retain(|change| !(change.account == account && contact_key(&change.remote) == key));
+    let token = new_token(contact.id, mailbox.book_contact_changes.len() as u64 ^ contact.id);
+    if kind == ContactChangeKind::Delete {
+        mailbox.book_contact_changes.push(ContactChange {
+            account,
+            kind,
+            contact: 0,
+            book: contact.book_id.clone(),
+            remote: contact.origin.id.clone(),
+            uid: contact.uid.clone(),
+            card: String::new(),
+            etag: contact.origin.change_key.clone(),
+            name: contact.name(),
+            token,
+            force: false,
+        });
+    } else {
+        let mut card = contact.clone();
+        if card.uid.trim().is_empty() {
+            card.uid = new_token(card.id, mailbox.event_changes.len() as u64 ^ card.id);
+        }
+        let card_text = mailcraft_vcard::write(&[&card]);
+        mailbox.book_contact_changes.push(ContactChange {
+            account,
+            kind,
+            contact: contact.id,
+            book: contact.book_id.clone(),
+            remote: contact.origin.id.clone(),
+            uid: card.uid.clone(),
+            card: card_text,
+            etag: contact.origin.change_key.clone(),
+            name: contact.name(),
+            token,
+            force: false,
+        });
+    }
+    if mailbox.book_contact_changes.len() > MAX_CONTACT_CHANGES {
+        let extra = mailbox.book_contact_changes.len() - MAX_CONTACT_CHANGES;
+        mailbox.book_contact_changes.drain(0..extra);
+    }
+}
+
+/// The owner keeps both, for an event whose server's copy changed too: the server's copy is read
+/// (the change is given up), and what was changed here is kept as an event of its own in the same
+/// calendar, to be made there as a new appointment.
+fn keep_both_event(s: &mut Session, account: Id, event: Id, offset_at: &dyn Fn(i64) -> i32) {
+    let _ = offset_at;
+    let Some(at) = s.mailbox.event_changes.iter().position(|c| c.account == account && c.event == event && c.kind != EventChangeKind::Create) else {
+        return;
+    };
+    s.mailbox.event_changes.remove(at);
+    let Some(from) = s.mailbox.event(event).cloned() else { return };
+    let mut copy = from;
+    copy.id = 0;
+    copy.origin = Origin { account, ..Default::default() };
+    copy.uid = String::new();
+    let Ok(id) = s.mailbox.add_event(copy) else { return };
+    let token = new_token(id, s.rev() ^ s.now().unsigned_abs().rotate_left(40));
+    if let Ok(e) = s.mailbox.event_mut(id) {
+        e.origin = Origin { account, ..Default::default() };
+    }
+    s.mailbox.event_changes.push(EventChange { account, kind: EventChangeKind::Create, event: id, token, ..Default::default() });
+    s.mailbox_changed();
 }
 
 #[cfg(test)]

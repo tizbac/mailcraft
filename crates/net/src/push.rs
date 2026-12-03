@@ -236,6 +236,8 @@ pub(crate) fn already_made(request: &SyncRequest, mailboxes: &[Mailbox], persona
         personal_prefix: personal.map(|ns| ns.prefix.clone()).unwrap_or_default(),
         personal_delimiter: personal.and_then(|ns| ns.delimiter),
         destinations: HashMap::new(),
+        made: HashSet::new(),
+        moved: 0,
         arrived: Arrived::new(),
         searching: None,
     };

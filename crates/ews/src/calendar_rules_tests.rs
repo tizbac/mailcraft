@@ -582,6 +582,8 @@ fn test_run<'a>(client: &'a crate::Client, server: &'a Script) -> crate::run::Ru
         recipients_unsaid: false,
         one_at_a_time: crate::run::ONE_AT_A_TIME,
         store: crate::folder::Store::Primary,
+        sent_no_copy: false,
+        bad_answer: None,
     }
 }
 

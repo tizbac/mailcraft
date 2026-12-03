@@ -81,6 +81,8 @@ pub struct HeldConflict {
     pub title: String,
     /// When the conflict was found (Unix seconds).
     pub since: i64,
+    /// The contact it is about, for a contact; 0 for an event (which is keyed by its own id).
+    pub contact: Id,
 }
 /// Most events one resource is taken to hold (a series with its changed occurrences).
 const MAX_PER_RESOURCE: usize = 1_000;
@@ -353,7 +355,7 @@ fn take_updated(s: &mut Session, account: Id, updated: &[DavUpdated], offset_at:
             } else {
                 let title = s.mailbox.event_changes.get(at).and_then(|c| c.base.as_ref()).map(|b| b.title.clone()).unwrap_or_default();
                 took.kept.push(title.clone());
-                s.dav_conflicts.insert(event, HeldConflict { account, title, since: s.now() });
+                s.dav_conflicts.insert(event, HeldConflict { account, title, since: s.now(), contact: 0 });
                 changed = true;
             }
             // (Read whole again, so that the owner is asked about the copy the server has now.)
@@ -566,6 +568,10 @@ fn conflicts(s: &mut Session, _: &Value) -> CmdResult {
 fn resolve(s: &mut Session, v: &Value) -> CmdResult {
     let event = p::req_id(v, "event")?;
     let keep = p::req_str(v, "keep")?;
+    let Some(held) = s.dav_conflicts.remove(&event) else {
+        return Err(failed!("no change of event {id} is waiting for you", id = event));
+    };
+    match keep.trim() {
         "mine" => {
             // (An Exchange server's change goes with the version it was made on, or with none
             // at all when the owner chose this copy: `force`.)

@@ -58,7 +58,7 @@ impl std::fmt::Debug for DavJob {
 }
 
 /// What the host read.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DavDone {
     pub download: DavDownload,
 }

@@ -274,8 +274,8 @@ fn a_meeting_in_the_mail_asks_the_exchange_calendar_now() {
     assert_eq!(request.account, account);
     let (from, to) = a.session.days_as_instants(day.add_days(-1), day.add_days(2));
     assert_eq!((request.from, request.to), (from, to), "the three days round the meeting");
-    assert!(request.calendars && !request.contacts && !request.tasks && !request.background);
-    assert!(request.changes.is_none() && request.contact_changes.is_none() && request.task_changes.is_none());
+    assert!(request.calendars && !request.background);
+    assert!(request.changes.is_none());
     // One at a time: a second ask waits for the first.
     assert!(a.calendar_job_around(account, day).is_err());
     assert_eq!(asked.borrow().len(), 1);

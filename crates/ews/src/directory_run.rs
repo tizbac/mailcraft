@@ -61,7 +61,6 @@ pub async fn sync_directory<E: HttpExchange>(
         needs_change_key: false,
         recipients_unsaid: false,
         one_at_a_time: crate::run::ONE_AT_A_TIME,
-        read_overflow: false,
         store: crate::folder::Store::Primary,
         sent_no_copy: false,
         bad_answer: None,
@@ -554,7 +553,12 @@ impl<E: HttpExchange> Run<'_, E> {
                 let element =
                     directory::update_event(&op.fields, &target, &key, op.send, zone).ok_or(Asked::Code(ResponseCode::ChangeKeyRequired))?;
                 let read = |reply: &crate::reply::Reply| directory::updated(reply);
-                if writes { self.ask_once(&element, &read).await? } else { self.ask(&element, &read).await? }
+                if writes {
+                    self.ask_once(&element, &read).await?
+                } else {
+                    self.ask(&element, &read).await?
+                };
+                (String::new(), String::new())
             }
             EventChangeKind::Create => self.create(op, zone, pushing).await?,
         };
@@ -617,7 +621,7 @@ impl<E: HttpExchange> Run<'_, E> {
             // versions do) then keeps the organizer, and the appointment is not left without one.
             Ok((id, key)) if !id.is_empty() => {
                 let Some(change) = directory::sender_change(&id, &key, sender) else { return Ok((id, key)) };
-                match self.ask_once(&change, &|reply| directory::updated(reply)).await {
+                match self.ask_once(&change, &|reply| directory::saved(reply, "UpdateItem")).await {
                     Ok((_, newer)) if !newer.is_empty() => Ok((id, newer)),
                     _ => Ok((id, key)),
                 }

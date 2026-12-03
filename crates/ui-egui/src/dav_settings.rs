@@ -487,13 +487,16 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
     if d.ask_store(app) {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
-    let can_find = app.services.dav_find.is_some() && !app.unconfirmed && d.finding.is_none() && d.find_password(app).is_some() && (!d.adding || d.name.contains('@'));
+    let can_find = app.services.dav_find.is_some()
+        && !app.unconfirmed
+        && d.finding.is_none()
+        && d.find_password(app).is_some()
+        && (!d.adding || d.name.contains('@'));
     // Changes made here that the server's copy changed under: none of them is sent over it.
     let held: Vec<(Id, String)> =
         app.session.dav_conflicts.iter().filter(|(_, h)| h.account == d.account).map(|(id, h)| (*id, h.title.clone())).take(50).collect();
     let (mut submit, mut close, mut stop, mut find, mut answer) = (false, false, false, false, None);
     let mut resolved: Option<(Id, &'static str)> = None;
-    let mut resolved: Option<(serde_json::Value, &'static str)> = None;
     let open = window(ctx, tl!(if d.adding { "Add Calendars and Contacts" } else { "Calendars and Contacts" }), 480.0, |ui| {
         if d.adding {
             ui.label(tl!(

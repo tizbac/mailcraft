@@ -3843,7 +3843,6 @@ dependencies = [
  "mailcraft-model",
  "mailcraft-proto",
  "mailcraft-time",
- "mailcraft-vcard",
  "proptest",
  "quick-xml 0.42.0",
  "rcgen",

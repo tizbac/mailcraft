@@ -412,6 +412,7 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
         AccountKind::Microsoft,
         AccountKind::Jmap,
         AccountKind::Exchange,
+        AccountKind::Dav,
         AccountKind::Zimbra,
         AccountKind::Unknown,
     ];
@@ -422,6 +423,7 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
             | AccountKind::Microsoft
             | AccountKind::Jmap
             | AccountKind::Exchange
+            | AccountKind::Dav
             | AccountKind::Zimbra
             | AccountKind::Unknown => {}
         }
@@ -562,6 +564,8 @@ fn a_plain_accounts_fingerprint_stays_as_it_was() {
     let mut mailbox = Mailbox::default();
     mailbox.accounts = s.mailbox.accounts.clone();
     assert_eq!(fingerprint(&mailbox), "fa65b76a7c69e7394019e79dbd447a9643e06c2997465e621359449e7e71aa09");
+}
+
 /// Work Offline stops the browser approval before it is asked for.
 #[test]
 fn a_linchange_approval_does_not_start_offline() {

@@ -408,7 +408,13 @@ impl SendMessage {
         message
             .blind_messages(true)
             .into_iter()
-            .map(|(_, copy)| if mailcraft_mime_model::body_not_encrypted(&copy) { Err(Unsendable::NotEncrypted) } else { Self::build(&copy, false, sent_folder) })
+            .map(|(_, copy)| {
+                if mailcraft_mime_model::body_not_encrypted(&copy) {
+                    Err(Unsendable::NotEncrypted)
+                } else {
+                    Self::build(&copy, false, sent_folder, false)
+                }
+            })
             .collect()
     }
 
