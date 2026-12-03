@@ -553,12 +553,7 @@ impl<E: HttpExchange> Run<'_, E> {
                 let element =
                     directory::update_event(&op.fields, &target, &key, op.send, zone).ok_or(Asked::Code(ResponseCode::ChangeKeyRequired))?;
                 let read = |reply: &crate::reply::Reply| directory::updated(reply);
-                if writes {
-                    self.ask_once(&element, &read).await?
-                } else {
-                    self.ask(&element, &read).await?
-                };
-                (String::new(), String::new())
+                if writes { self.ask_once(&element, &read).await? } else { self.ask(&element, &read).await? }
             }
             EventChangeKind::Create => self.create(op, zone, pushing).await?,
         };
@@ -707,6 +702,7 @@ impl<E: HttpExchange> Run<'_, E> {
 fn is_conflict(code: &ResponseCode) -> bool {
     matches!(code, ResponseCode::Other(name)
         if name == "ErrorIrresolvableConflict"
+            || name == "ErrorStaleObject"
             || name == "ErrorChangeKeyMismatch"
             || name == "ErrorInvalidChangeKey"
             || name == "ErrorItemNotSaved")
@@ -816,8 +812,13 @@ fn refusal(mut outcome: EventOutcome, asked: Asked) -> EventOutcome {
         // Changed on the server since it was read: the server's version is kept, and the owner
         // told (the read that follows brings it).
         Asked::Code(ResponseCode::ChangeKeyRequired) => (EventResult::Refused, CHANGED_THERE),
-        Asked::Code(ResponseCode::Other(code)) if code == "ErrorIrresolvableConflict" || code == "ErrorStaleObject" => {
-            (EventResult::Refused, CHANGED_THERE)
+        // Changed on the server since it was read: the server's copy is kept, and the owner is
+        // asked which copy to keep (`sync.davConflicts`); never put over.
+        Asked::Code(code) if is_conflict(&code) => {
+            outcome.result = EventResult::Failed;
+            outcome.status = 412;
+            outcome.error = CHANGED_THERE.to_owned();
+            return outcome;
         }
         // (A reason of this program's own, said as it is.)
         Asked::Code(ResponseCode::Other(why)) if OWN_REASONS.contains(&why.as_str()) => {

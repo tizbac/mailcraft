@@ -557,7 +557,7 @@ fn conflicts(s: &mut Session, _: &Value) -> CmdResult {
         .dav_conflicts
         .iter()
         .take(200)
-        .map(|(event, held)| json!({"event": event, "account": held.account, "title": held.title, "since": held.since}))
+        .map(|(event, held)| json!({"kind": "event", "event": event, "account": held.account, "title": held.title, "since": held.since}))
         .collect();
     Ok(json!({"conflicts": list}))
 }

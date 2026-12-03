@@ -431,8 +431,11 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
             let a = Account { kind, shared_of, ..base.clone() };
             let origin = "https://dav.example.org";
             if a.may_have_dav() {
-                // (Confirm servers lists `Mailbox::accounts_in_order`: no shared mailbox's own line.)
-                assert!(kind.has_server() && shared_of.is_none(), "{kind:?}: its DAV homes are used but it isn't in Confirm servers");
+                // (Confirm servers lists `Mailbox::accounts_in_order`: no shared mailbox's own line.
+                // An account of calendars and address books alone has no mail server, but its
+                // homes are still shown: `Dav` counts as having one here.)
+                let has_server = kind.has_server() || kind == AccountKind::Dav;
+                assert!(has_server && shared_of.is_none(), "{kind:?}: its DAV homes are used but it isn't in Confirm servers");
             } else {
                 assert!(!a.dav_may_use_mail_password(origin), "{kind:?}: the mail password goes to DAV homes it may not have");
                 assert!(!servers_text(&a).contains("dav"), "{kind:?}: DAV homes that are never used are shown");
@@ -447,7 +450,7 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
         }
     }
     let kinds: Vec<AccountKind> = all_kinds.into_iter().filter(|kind| Account { kind: *kind, ..base.clone() }.may_have_dav()).collect();
-    assert_eq!(kinds, [AccountKind::Imap, AccountKind::Jmap, AccountKind::Exchange]);
+    assert_eq!(kinds, [AccountKind::Imap, AccountKind::Jmap, AccountKind::Exchange, AccountKind::Dav]);
     let all = hosts
         .iter()
         .map(|(what, kind, change)| (*what, *kind, *change))

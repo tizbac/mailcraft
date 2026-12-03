@@ -351,7 +351,8 @@ impl crate::Account {
     /// nothing is read from them and no password goes there, so that every host a secret may go
     /// to is one Confirm servers shows (#2280). The one place this is decided.
     pub fn may_have_dav(&self) -> bool {
-        !self.is_shared() && matches!(self.kind, crate::AccountKind::Imap | crate::AccountKind::Jmap | crate::AccountKind::Exchange)
+        !self.is_shared()
+            && matches!(self.kind, crate::AccountKind::Imap | crate::AccountKind::Jmap | crate::AccountKind::Exchange | crate::AccountKind::Dav)
     }
 
     /// Whether the account's calendar and contacts servers sign in with a password of their own:

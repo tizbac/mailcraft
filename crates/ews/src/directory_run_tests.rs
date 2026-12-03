@@ -306,5 +306,5 @@ fn an_exchange_conflict_is_never_put_over_and_is_told_as_one() {
     let outcome = result.uploaded.as_ref().expect("an answer").outcomes[0].clone();
     assert_eq!(outcome.result, mailcraft_model::remote::EventResult::Failed);
     assert_eq!(outcome.status, 412, "the engine holds it and asks the owner");
-    assert!(outcome.error.contains("changed since"), "{}", outcome.error);
+    assert!(outcome.error.contains("changed on the server"), "{}", outcome.error);
 }

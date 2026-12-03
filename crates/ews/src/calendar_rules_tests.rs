@@ -115,8 +115,13 @@ fn a_change_to_an_item_changed_on_the_server_leaves_the_server_s_version() {
     for code in ["ErrorIrresolvableConflict", "ErrorStaleObject"] {
         let server = Script::new(&[refused("UpdateItem", code)]);
         let outcome = push(&server, update(EventFields { title: Some("Board".into()), ..Default::default() }));
-        // Refused: the engine puts the server's version back and tells the owner.
-        assert_eq!((outcome.result, outcome.error.as_str()), (EventResult::Refused, "it was changed on the server meanwhile"), "{code}");
+        // Failed and told as a conflict (412 on the wire): the engine holds it and asks the owner
+        // which copy to keep (`sync.davConflicts`), never putting it over the server's.
+        assert_eq!(
+            (outcome.result, outcome.status, outcome.error.as_str()),
+            (EventResult::Failed, 412, "it was changed on the server meanwhile"),
+            "{code}"
+        );
     }
 }
 
@@ -179,7 +184,7 @@ fn an_answer_is_sent_by_the_server_only_with_the_owner_s_yes() {
 fn an_answer_to_an_older_version_of_the_meeting_leaves_the_server_s() {
     let server = Script::new(&[refused("CreateItem", "ErrorIrresolvableConflict")]);
     let outcome = push(&server, answer(true));
-    assert_eq!((outcome.result, outcome.error.as_str()), (EventResult::Refused, "it was changed on the server meanwhile"));
+    assert_eq!((outcome.result, outcome.status, outcome.error.as_str()), (EventResult::Failed, 412, "it was changed on the server meanwhile"));
 }
 
 #[test]

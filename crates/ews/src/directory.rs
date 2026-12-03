@@ -1135,12 +1135,18 @@ pub fn saved(reply: &Reply, operation: &str) -> Result<(String, String), Error> 
     item_id(item).ok_or(Error::Unexpected)
 }
 
-/// Whether an `UpdateItem` answer says it was done ([`saved`] needs an item in it, which an update
-/// the server gave nothing back for has not). A conflict or a refusal is the error it names.
-pub fn updated(reply: &Reply) -> Result<(), Error> {
+/// What an `UpdateItem` answer says: that it was done, and the item's new version when the server
+/// gives one ([`saved`] needs an item in it, which an update the server gave nothing back for has
+/// not). A conflict or a refusal is the error it names.
+pub fn updated(reply: &Reply) -> Result<(String, String), Error> {
     let messages = reply.messages("UpdateItem")?;
     let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
-    message.ok().map(|_| ())
+    let node = message.ok()?;
+    let Some(items) = node.child_in(MESSAGES, "Items") else { return Ok((String::new(), String::new())) };
+    match items.children.iter().find(|c| *c.namespace == *TYPES) {
+        Some(item) => item_id(item).ok_or(Error::Unexpected),
+        None => Ok((String::new(), String::new())),
+    }
 }
 
 /// Check the single response to a write that need not return an item.

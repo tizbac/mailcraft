@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-const ACCOUNT: &str = r##"{"email": string, "displayName"?: string, "name"?: string (what the folder pane calls the account; empty: its address), "username"?: string, "incoming"?: {"host": string, "port"?: number, "security"?: "tls"|"starttls"|"none"} | null, "outgoing"?: same | null, "outgoingWithoutSignIn"?: bool (the outgoing server takes mail without a sign-in, a relay: it is never shown the password; not for an account that signs in on the provider's page), "auth"?: "password"|"oauth2" (oauth2: sign in on the provider's page), "provider"?: "microsoft"|"google", "clientId"?: string, "tenant"?: string, "directory"?: "organisation"|"personal" (which kind of Microsoft account signs in, when the sign-in said), "kind"?: "imap"|"local"|"microsoft"|"jmap"|"exchange"|"zimbra" (microsoft: kept in step through Microsoft Graph, no mail servers; jmap: kept in step over JMAP, no mail servers; exchange: an Exchange server account, kept in step through Exchange Web Services, no mail servers; zimbra: a Zimbra account, kept in step through the Zimbra server's web service, no mail servers, only while Zimbra accounts are being tested: MAILCRAFT_ZIMBRA=1), "zimbra"?: {"url": string (the https:// address of the server's web client), "username"?: string (default the e-mail address), "trusted"?: string (the SHA-256 fingerprint of the one certificate trusted for this account besides the system's)} (a Zimbra account's server; the password is never a setting), "ews"?: {"url": string (the https:// address of the server's Exchange Web Services, `…/EWS/Exchange.asmx`), "username"?: string (DOMAIN\user or a UPN; default the e-mail address), "trusted"?: string (the SHA-256 fingerprint of the one certificate trusted for this account besides the system's), "cloudArchive"?: bool (the automatic setup found the mailbox's online archive kept in Exchange Online, which isn't shown)} (an Exchange server account's server; the password is never a setting), "jmap"?: {"session": string (the https:// address of the server's JMAP session resource), "bearer"?: bool (the secret is a bearer token, not the account's password)} (a JMAP account's server; the secret is never a setting), "goa"?: {"id": string, "provider": string} (add only: explicit GNOME account selection by the user or an authorised caller, including MCP and the control channel), "color"?: "#RRGGBB" | null (the account's colour: a dot by its name in the folder pane and a stripe on its mail in a list of more than one account's; a new account is given one of the palette's that no other has unless this says, null for none)}"##;
+const ACCOUNT: &str = r##"{"email": string, "displayName"?: string, "name"?: string (what the folder pane calls the account; empty: its address), "username"?: string, "incoming"?: {"host": string, "port"?: number, "security"?: "tls"|"starttls"|"none"} | null, "outgoing"?: same | null, "outgoingWithoutSignIn"?: bool (the outgoing server takes mail without a sign-in, a relay: it is never shown the password; not for an account that signs in on the provider's page), "auth"?: "password"|"oauth2" (oauth2: sign in on the provider's page), "provider"?: "microsoft"|"google", "clientId"?: string, "tenant"?: string, "directory"?: "organisation"|"personal" (which kind of Microsoft account signs in, when the sign-in said), "kind"?: "imap"|"local"|"dav"|"microsoft"|"jmap"|"exchange"|"zimbra" (microsoft: kept in step through Microsoft Graph, no mail servers; jmap: kept in step over JMAP, no mail servers; exchange: an Exchange server account, kept in step through Exchange Web Services, no mail servers; zimbra: a Zimbra account, kept in step through the Zimbra server's web service, no mail servers, only while Zimbra accounts are being tested: MAILCRAFT_ZIMBRA=1); dav: calendars and address books alone, kept over CalDAV and CardDAV, no mail servers), "zimbra"?: {"url": string (the https:// address of the server's web client), "username"?: string (default the e-mail address), "trusted"?: string (the SHA-256 fingerprint of the one certificate trusted for this account besides the system's)} (a Zimbra account's server; the password is never a setting), "ews"?: {"url": string (the https:// address of the server's Exchange Web Services, `…/EWS/Exchange.asmx`), "username"?: string (DOMAIN\user or a UPN; default the e-mail address), "trusted"?: string (the SHA-256 fingerprint of the one certificate trusted for this account besides the system's), "cloudArchive"?: bool (the automatic setup found the mailbox's online archive kept in Exchange Online, which isn't shown)} (an Exchange server account's server; the password is never a setting), "jmap"?: {"session": string (the https:// address of the server's JMAP session resource), "bearer"?: bool (the secret is a bearer token, not the account's password)} (a JMAP account's server; the secret is never a setting), "dav"?: {"calendarHomes"?: [string] (the https:// addresses of its CalDAV homes, at most 8), "contactHomes"?: [string] (its CardDAV homes), "username"?: string (the name the calendars and address books know the owner by; default the account's login), "trusted"?: string (the SHA-256 fingerprint of the one certificate trusted besides the system's), "separatePassword"?: bool (the password for them is the account's own)} (an account whose calendars and address books are kept in step over CalDAV and CardDAV, at the same provider as its mail or another one; the password is never a setting), "goa"?: {"id": string, "provider": string} (add only: explicit GNOME account selection by the user or an authorised caller, including MCP and the control channel), "color"?: "#RRGGBB" | null (the account's colour: a dot by its name in the folder pane and a stripe on its mail in a list of more than one account's; a new account is given one of the palette's that no other has unless this says, null for none)}"##;
 
 fn has_server(s: &Session) -> Option<&'static str> {
     if s.mailbox.accounts.iter().any(|a| a.kind.has_server()) {
@@ -359,6 +359,13 @@ fn apply_fields(a: &mut Account, v: &Value) -> Result<(), CmdError> {
         Some(Value::Bool(only)) => a.alert_primary_only = *only,
         Some(_) => return Err(bad("`alertPrimaryOnly` is true or false")),
     }
+    // (Whether the account may have a calendar and contacts server before it changes, and whether
+    // the params give one now: settings a file kept unused never come into use unshown.)
+    let had_no_dav = !a.may_have_dav();
+    let given_dav = v.get("dav").is_some();
+    // Where its calendars and address books are kept, when they are kept over CalDAV and CardDAV
+    // (#209): at the same provider as its mail or another one.
+    a.dav = dav_server(v, a.dav.as_ref())?;
     // A Microsoft account kept in step through Graph (R3), or an account kept in step over JMAP
     // (M6): asked for by name; one that is that already stays it. (One kept in step by IMAP becomes
     // one through Graph by switching: `account.graphSwitch`.) Otherwise the servers say: IMAP, or
@@ -369,11 +376,10 @@ fn apply_fields(a: &mut Account, v: &Value) -> Result<(), CmdError> {
         Some(k) if k == "jmap" => AccountKind::Jmap,
         Some(k) if k == "exchange" => AccountKind::Exchange,
         Some(k) if k == "zimbra" => AccountKind::Zimbra,
+        Some(k) if k == "dav" => AccountKind::Dav,
         Some(k) if k == "imap" || k == "local" => AccountKind::Imap,
-        Some(_) => return Err(bad("`kind` is imap, local, microsoft, jmap, exchange or zimbra")),
+        Some(_) => return Err(bad("`kind` is imap, local, dav, microsoft, jmap, exchange or zimbra")),
     };
-    // (Whether the account may have a calendar and contacts server before it changes.)
-    let had_no_dav = !a.may_have_dav();
     let goa = v.get("goa").filter(|value| !value.is_null());
     if goa.is_some() && ["auth", "provider", "clientId", "tenant"].iter().any(|key| v.get(key).is_some()) {
         return Err(bad("this account's sign-in is managed by GNOME Online Accounts"));
@@ -408,15 +414,30 @@ fn apply_fields(a: &mut Account, v: &Value) -> Result<(), CmdError> {
             a.kind = AccountKind::Zimbra;
             (a.incoming, a.outgoing, a.oauth, a.jmap, a.ews) = (None, None, None, None, None);
         }
+        AccountKind::Dav => {
+            // CalDAV and CardDAV and nothing else: no mail servers and no sign-in with a provider,
+            // but where the services are and who signs in.
+            a.kind = AccountKind::Dav;
+            if a.dav.is_none() {
+                return Err(bad("a CalDAV and CardDAV account needs `dav` with its calendar or contact homes"));
+            }
+            (a.oauth, a.jmap, a.ews, a.incoming, a.outgoing) = (None, None, None, None, None);
+        }
         _ => {
-            a.kind = if a.incoming.is_some() || a.outgoing.is_some() { AccountKind::Imap } else { AccountKind::Local };
+            a.kind = if a.incoming.is_some() || a.outgoing.is_some() {
+                AccountKind::Imap
+            } else if a.dav.is_some() {
+                AccountKind::Dav
+            } else {
+                AccountKind::Local
+            };
             (a.jmap, a.ews, a.zimbra) = (None, None, None);
         }
     }
     // An account of a kind that may have no calendar and contacts server (one that only lives
-    // here, a Zimbra account) has none, nor one that had such a kind: settings kept unused never
-    // come into use, unshown, with another kind (#2280).
-    if had_no_dav || !a.may_have_dav() {
+    // here, a Microsoft or a Zimbra account) has none, nor one that had such a kind: settings kept
+    // unused never come into use, unshown, with another kind (#2280).
+    if !a.may_have_dav() || (had_no_dav && !given_dav) {
         a.dav = None;
     }
     // Only an account with an outgoing server that signs in with a password has the choice.
@@ -498,6 +519,65 @@ fn jmap_server(v: &Value, before: Option<&JmapServer>) -> Result<JmapServer, Cmd
         JmapServer::check_session(&server.session).map_err(|why| bad(format!("`jmap.session` {why}")))?;
     }
     Ok(server)
+}
+
+/// An account's CalDAV and CardDAV services from `dav` in a command's params, over `before`
+/// (what it has, when it has them): `calendarHomes` and `contactHomes`, each an `https://` home,
+/// `username`, `trusted` and `separatePassword`. What is given, or what a new server has, must be
+/// what the model takes ([`DavServer::problem`]); nothing is sent to it.
+fn dav_server(v: &Value, before: Option<&DavServer>) -> Result<Option<DavServer>, CmdError> {
+    let mut server = before.cloned().unwrap_or_default();
+    let mut given = false;
+    match v.get("dav") {
+        None => return Ok(before.cloned()),
+        Some(Value::Null) => return Ok(None),
+        Some(settings @ Value::Object(_)) => {
+            for (key, field) in [("username", &mut server.username), ("trusted", &mut server.trusted)] {
+                match settings.get(key) {
+                    None => {}
+                    Some(Value::String(text)) => (*field, given) = (text.trim().to_string(), true),
+                    Some(_) => return Err(bad(format!("`dav.{key}` is a string"))),
+                }
+            }
+            for (key, field) in [("calendarHomes", &mut server.calendar_homes), ("contactHomes", &mut server.contact_homes)] {
+                match settings.get(key) {
+                    None => {}
+                    Some(Value::Array(list)) => {
+                        if list.len() > DavServer::MAX_HOMES {
+                            return Err(bad(format!("`dav.{key}` has at most {} addresses", DavServer::MAX_HOMES)));
+                        }
+                        let mut homes: Vec<String> = Vec::new();
+                        for entry in list {
+                            let Value::String(address) = entry else { return Err(bad(format!("`dav.{key}` is a list of strings"))) };
+                            let address = address.trim().to_string();
+                            if !homes.contains(&address) {
+                                homes.push(address);
+                            }
+                        }
+                        (*field, given) = (homes, true);
+                    }
+                    Some(_) => return Err(bad(format!("`dav.{key}` is a list of strings"))),
+                }
+            }
+            match settings.get("separatePassword") {
+                None => {}
+                Some(Value::Bool(separate)) => (server.separate_password, given) = (*separate, true),
+                Some(_) => return Err(bad("`dav.separatePassword` is true or false")),
+            }
+        }
+        Some(_) => return Err(bad("`dav` is {\"calendarHomes\": [string], \"contactHomes\": [string], \"username\"?: string}")),
+    }
+    if (given || before.is_none())
+        && let Some((setting, why)) = server.problem()
+    {
+        let word = match setting {
+            "homes" => "calendarHomes and contactHomes",
+            "username" => "username",
+            _ => "trusted",
+        };
+        return Err(bad(format!("`dav.{word}` {why}")));
+    }
+    Ok(Some(server))
 }
 
 /// An Exchange server account's server from `ews` in a command's params, over `before` (what it
@@ -595,8 +675,17 @@ fn check_address(a: &Account, before: Option<&Account>) -> Result<(), CmdError> 
                     ..b.clone()
                 }
     });
-    if !none_kept && !a.address().is_valid() {
-        return Err(bad(format!("\"{}\" isn't an e-mail address", a.email)));
+    if !none_kept {
+        // A CalDAV and CardDAV account has no mailbox to name: it may be called by any name that
+        // isn't empty, such as the one its calendars and address books know it by.
+        if a.kind == AccountKind::Dav {
+            let name = a.email.trim();
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err(bad("a CalDAV and CardDAV account needs a name: an e-mail address, or any other name that isn't empty"));
+            }
+        } else if !a.address().is_valid() {
+            return Err(bad(format!("\"{}\" isn't an e-mail address", a.email)));
+        }
     }
     Ok(())
 }
@@ -942,6 +1031,12 @@ fn edit(s: &mut Session, v: &Value) -> CmdResult {
     }
     // Its online archive goes by its address, name and colour (#1834 review).
     s.mailbox.refresh_archive_of(id);
+    // An account that became one of calendars and address books alone has no mail folders: its
+    // own empty ones go, while any that still holds mail stays (a repair never throws mail away).
+    if s.mailbox.account(id).is_some_and(|a| a.kind == AccountKind::Dav) {
+        let holding: HashSet<Id> = s.mailbox.messages.values().map(|m| m.folder).collect();
+        s.mailbox.folders.retain(|folder| folder.account != id || holding.contains(&folder.id));
+    }
     if let Some(archive) = archive_goes {
         s.mailbox.remove_archive(archive).map_err(|e| fail(e.to_string()))?;
         if s.mailbox.folder(s.view.folder).is_none() {
@@ -1214,7 +1309,7 @@ fn list(s: &mut Session, _: &Value) -> CmdResult {
         .pane_order()
         .into_iter()
         .map(|a| {
-            json!({"id": a.id, "name": a.name, "email": a.email, "displayName": a.display_name, "kind": a.kind, "username": a.username, "incoming": a.incoming, "outgoing": a.outgoing, "outgoingWithoutSignIn": a.outgoing_without_sign_in, "signature": a.signature, "replySignature": a.reply_signature(), "auth": if a.goa.is_some() { "goa" } else if a.oauth.is_some() { "oauth2" } else { "password" }, "oauth": a.oauth, "goa": a.goa, "downloadInFull": a.download_in_full, "keepOffline": s.mailbox.keep_offline_of(a.id), "askBeforeDeletingConversation": s.mailbox.asks_before_deleting_conversation(a.id), "desktopMailAlerts": !a.mute_desktop_mail, "gmail": a.is_gmail(), "showGmailCategories": a.shows_gmail_categories(), "alertPrimaryOnly": a.is_gmail() && a.alert_primary_only, "color": a.color.map(Rgb::hex), "sharedOf": a.shared_of, "archiveOf": a.archive_of, "jmap": jmap_shown(a), "ews": ews_shown(a), "zimbra": zimbra_shown(a)})
+            json!({"id": a.id, "name": a.name, "email": a.email, "displayName": a.display_name, "kind": a.kind, "username": a.username, "incoming": a.incoming, "outgoing": a.outgoing, "outgoingWithoutSignIn": a.outgoing_without_sign_in, "signature": a.signature, "replySignature": a.reply_signature(), "auth": if a.goa.is_some() { "goa" } else if a.oauth.is_some() { "oauth2" } else { "password" }, "oauth": a.oauth, "dav": a.dav.as_ref().map(|dav| json!({"calendarHomes": dav.calendar_homes, "contactHomes": dav.contact_homes, "username": dav.username, "trustsCertificate": !dav.trusted.is_empty(), "separatePassword": dav.separate_password})), "goa": a.goa, "downloadInFull": a.download_in_full, "keepOffline": s.mailbox.keep_offline_of(a.id), "askBeforeDeletingConversation": s.mailbox.asks_before_deleting_conversation(a.id), "desktopMailAlerts": !a.mute_desktop_mail, "gmail": a.is_gmail(), "showGmailCategories": a.shows_gmail_categories(), "alertPrimaryOnly": a.is_gmail() && a.alert_primary_only, "color": a.color.map(Rgb::hex), "sharedOf": a.shared_of, "archiveOf": a.archive_of, "jmap": jmap_shown(a), "ews": ews_shown(a), "zimbra": zimbra_shown(a)})
         })
         .collect();
     Ok(json!({"accounts": accounts, "signatures": s.mailbox.signatures}))
