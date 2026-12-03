@@ -131,6 +131,10 @@ grep -q 'sync.davConflicts' crates/engine/src/cmd/dav_sync.rs
 grep -q 'dav_conflicts' crates/engine/src/session.rs
 grep -q 'ConflictResolution' crates/ews/src/directory.rs
 grep -q 'fn is_conflict' crates/ews/src/directory_run.rs
+grep -q 'fn push' crates/net/src/dav_contacts.rs
+grep -q 'pub mod patch' crates/vcard/src/lib.rs
+grep -q 'apply_book_contacts' crates/mobile/src/dav.rs
+grep -q 'book_contact_upload' crates/ui-egui/src/dav_job.rs
 grep -q 'internal suspend fun syncAll' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailCraftApplication.kt
 grep -q 'roundFor' apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposeHost.kt
 grep -q 'Calendars and contacts from a server' crates/ui-egui/src/backstage.rs
@@ -160,9 +164,11 @@ screen changed), and a signed APK into `dist/release/` as [android.md](android.m
 
 ## What this fork does not have yet
 
-- **Address books on a calendar server are read on the phone only, and nothing is sent up**: the
-  desktop does not read CardDAV books yet, and contacts made or changed on either platform are not
-  written back to a CardDAV server. Calendars are both ways; contacts are the next part of #209.
+- **Address books on a calendar server are written back from the desktop only**: the phone reads
+  a server's address books and their cards, but a contact made or changed there is not sent to a
+  CardDAV server yet. The desktop reads them and writes a contact made, changed or deleted here
+  into the card the server sent, with `If-Match` (or `If-None-Match: *` on a create); a conflict is
+  held and settled as a calendar's. Calendars are both ways on both platforms.
 - A Teams meeting (`online`) is Microsoft's to make, never a calendar server's.
 - A series' exception is written into the document the server sent; a mailbox without the
   documents kept (no file, or let go of for room) leaves the day's change waiting for the read

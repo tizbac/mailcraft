@@ -23,6 +23,9 @@ log = { workspace = true }
 # The runner of a calendar server job (#209, `dav`): the requests and the typed answers of CalDAV,
 # which open no sockets of their own.
 mailcraft-dav = { workspace = true }
+# A card changed here is written into the card the server sent (its photo, keys and
+# another program's properties stay).
+mailcraft-vcard = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 # A picture that a web server sends packed although nobody asked it to (`Content-Encoding: gzip`)

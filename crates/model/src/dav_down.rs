@@ -331,6 +331,14 @@ pub struct DavRead {
     pub members: Option<Vec<String>>,
 }
 
+/// What a read of an account's address books came to: the cards, and why some may be missing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactRead {
+    pub download: crate::remote::ContactsDownload,
+    pub problem: DavProblem,
+}
+
 /// Why a run stopped short, as a code the owner can act on. Never a server's own words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
