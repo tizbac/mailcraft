@@ -236,7 +236,7 @@ msgid "(no recipients)"
 msgstr "(受信者なし)"
 
 #. android, interface, what a command says, why a mail server couldn't be used
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_drafts.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/signing.rs crates/engine/src/cmd/snooze.rs crates/mobile/src/sync.rs crates/net/src/sync.rs crates/ui-egui/src/alerts.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/mail_view/server_rows.rs crates/ui-egui/src/people_view.rs crates/ui-egui/src/pick_item.rs crates/ui-egui/src/reading.rs crates/ui-egui/src/reminders.rs crates/ui-egui/src/tasks_view.rs crates/ui-egui/src/windows.rs
 #, fuzzy
 msgid "(no subject)"
 msgstr "(件名なし)"
@@ -1493,16 +1493,11 @@ msgid ""
 "Book"
 msgstr "アドレス帳"
 
-#. command label, interface
-#: crates/engine/src/cmd/people.rs crates/ui-egui/src/forms.rs
+#. command label
+#: crates/engine/src/cmd/people.rs
 #, fuzzy
 msgid "Address Book"
 msgstr "アドレス帳"
-
-#. interface
-#: crates/ui-egui/src/forms.rs
-msgid "Address book unavailable"
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/address_book.rs crates/ui-egui/src/check_names.rs
@@ -2204,7 +2199,7 @@ msgstr "ダウンロードした To Do の適用"
 
 #. command label
 #: crates/engine/src/cmd/ews_directory.rs
-msgid "Apply Read Exchange Calendar, Contacts and To-dos"
+msgid "Apply Read Exchange Calendar"
 msgstr ""
 
 #. command label
@@ -2576,11 +2571,6 @@ msgid "At most {max} contacts can be merged at once."
 msgstr "一度に統合できる連絡先は最大 {max} 件です。"
 
 #. what a command says
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "At most {n} address books can be opened by address: remove one first."
-msgstr ""
-
-#. what a command says
 #: crates/engine/src/cmd/calendar_opened.rs
 #, fuzzy
 msgid "At most {n} calendars can be opened by address: remove one first."
@@ -2693,8 +2683,8 @@ msgstr "添付ファイルのオプション"
 msgid "Attachment options for {name}"
 msgstr "{name}の添付ファイルのオプション"
 
-#. android, interface, ribbon location
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/SettingsScreen.kt crates/engine/src/cmd/mail.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/lib.rs
+#. android, interface, name, ribbon location
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/SettingsScreen.kt crates/engine/src/cmd/mail.rs crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/mail_view/columns.rs
 #, fuzzy
 msgid "Attachments"
 msgstr "添付ファイル"
@@ -3132,6 +3122,11 @@ msgstr "終了日:"
 
 #. interface
 #: crates/ui-egui/src/mail_view.rs
+msgid "By Attachments"
+msgstr ""
+
+#. interface
+#: crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "By Categories"
 msgstr "分類項目順"
@@ -3141,6 +3136,11 @@ msgstr "分類項目順"
 #, fuzzy
 msgid "By Date"
 msgstr "日付順"
+
+#. interface
+#: crates/ui-egui/src/mail_view.rs
+msgid "By Flag"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/mail_view.rs
@@ -3465,7 +3465,7 @@ msgid "Capitalizes after you finish typing a word. Undo restores what you typed.
 msgstr "単語を入力し終えると大文字にします。元に戻すと入力した表記に戻ります。"
 
 #. interface, name
-#: crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/backstage.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/merge_contacts.rs crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
+#: crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/backstage.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/merge_contacts.rs crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 #, fuzzy
 msgid "Categories"
 msgstr "分類項目"
@@ -4309,11 +4309,21 @@ msgstr "ページを閉じましたか? プロバイダーのサインイン ペ
 msgid "Closes this window. Nothing is kept."
 msgstr "このウィンドウを閉じます。何も保存されません。"
 
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/ribbon.rs
+msgid "Collapse All Groups"
+msgstr ""
+
 #. command label
 #: crates/engine/src/cmd/mail.rs
 #, fuzzy
 msgid "Collapse Conversation"
 msgstr "スレッドを折りたたむ"
+
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/ribbon.rs
+msgid "Collapse This Group"
+msgstr ""
 
 #. command label
 #: crates/ui-egui/src/lib.rs
@@ -4327,8 +4337,8 @@ msgstr "リボンを折りたたむ"
 msgid "Colour"
 msgstr "色"
 
-#. interface
-#: crates/ui-egui/src/dialogs.rs
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/dialogs.rs crates/ui-egui/src/ribbon.rs
 msgid "Columns"
 msgstr ""
 
@@ -5101,7 +5111,7 @@ msgid "Data on this computer"
 msgstr "このコンピューター上のデータ"
 
 #. interface, name
-#: crates/engine/src/session.rs crates/ui-egui/src/reminder_dialog.rs crates/ui-egui/src/send_later.rs
+#: crates/engine/src/session.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/reminder_dialog.rs crates/ui-egui/src/send_later.rs
 #, fuzzy
 msgid "Date"
 msgstr "日付"
@@ -6642,7 +6652,7 @@ msgstr "次の場合を除く"
 
 #. command label
 #: crates/engine/src/cmd/ews_directory.rs
-msgid "Exchange Calendar, Contacts and To-dos to Read"
+msgid "Exchange Calendar to Read"
 msgstr ""
 
 #. android
@@ -6680,11 +6690,21 @@ msgstr "Exchange サーバー {host}"
 msgid "Exchange server · no usable server address"
 msgstr "Exchange サーバー · 使用できるサーバー アドレスがありません"
 
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/ribbon.rs
+msgid "Expand All Groups"
+msgstr ""
+
 #. command label
 #: crates/engine/src/cmd/mail.rs
 #, fuzzy
 msgid "Expand Conversation"
 msgstr "スレッドを展開"
+
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/ribbon.rs
+msgid "Expand This Group"
+msgstr ""
 
 #. command label
 #: crates/ui-egui/src/lib.rs
@@ -7017,7 +7037,7 @@ msgid "First save Google's standard IMAP and SMTP settings and a matching email 
 msgstr "サインイン方法を切り替える前に、まず Google の標準の IMAP と SMTP の設定、および対応するメールのユーザー名を保存してください。"
 
 #. android, interface, name
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListModel.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailRowView.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeButtons.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ReadingToolbar.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/RowActionsSheet.kt crates/ui-egui/src/forms.rs crates/ui-egui/src/swipe.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListModel.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailRowView.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeButtons.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ReadingToolbar.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/RowActionsSheet.kt crates/engine/src/session.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/swipe.rs
 #, fuzzy
 msgid "Flag"
 msgstr "フラグ"
@@ -7070,7 +7090,7 @@ msgid "Folded: {n} unread"
 msgstr ""
 
 #. interface, name, ribbon location
-#: crates/engine/src/cmd/calendar.rs crates/engine/src/cmd/calendar_opened.rs crates/engine/src/cmd/calendar_subscribed.rs crates/engine/src/cmd/folder.rs crates/engine/src/cmd/imported_dupes.rs crates/engine/src/cmd/mail.rs crates/engine/src/cmd/rules.rs crates/model/src/mailbox.rs crates/ui-egui/src/folder_properties.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/menubar.rs
+#: crates/engine/src/cmd/calendar.rs crates/engine/src/cmd/calendar_opened.rs crates/engine/src/cmd/calendar_subscribed.rs crates/engine/src/cmd/folder.rs crates/engine/src/cmd/imported_dupes.rs crates/engine/src/cmd/mail.rs crates/engine/src/cmd/rules.rs crates/model/src/mailbox.rs crates/ui-egui/src/folder_properties.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/menubar.rs
 #, fuzzy
 msgid "Folder"
 msgstr "フォルダー"
@@ -7439,7 +7459,7 @@ msgid "Friday"
 msgstr "金曜日"
 
 #. android, interface, name
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/meeting_dialogs/share.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/meeting_dialogs/share.rs
 #, fuzzy
 msgid "From"
 msgstr "差出人"
@@ -8577,7 +8597,7 @@ msgid_plural "Import {n} messages from {name} into {folder}?"
 msgstr[0] "{name}の{n} 通のメッセージを{folder}にインポートしますか?"
 
 #. interface, name
-#: crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/calendar_view.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
+#: crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/calendar_view.rs crates/ui-egui/src/forms.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 #, fuzzy
 msgid "Importance"
 msgstr "重要度"
@@ -9899,11 +9919,6 @@ msgid "List Accounts"
 msgstr "アカウントの一覧表示"
 
 #. command label
-#: crates/engine/src/cmd/people.rs
-msgid "List Address Books"
-msgstr ""
-
-#. command label
 #: crates/engine/src/cmd/calendar_settings.rs
 #, fuzzy
 msgid "List Calendars"
@@ -10126,7 +10141,7 @@ msgid "Made in another program or on the web, with parts MailCraft can't show"
 msgstr "別のプログラムまたは Web で作成されたもので、MailCraft で表示できない部分があります"
 
 #. android, command label, interface, name, ribbon location
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MainActivity.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/Navigation.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/mail.rs crates/engine/src/cmd/send_later.rs crates/engine/src/cmd/view.rs crates/engine/src/session.rs crates/ui-egui/src/backstage.rs crates/ui-egui/src/lib.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MainActivity.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/Navigation.kt crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_send.rs crates/engine/src/cmd/mail.rs crates/engine/src/cmd/send_later.rs crates/engine/src/cmd/view.rs crates/engine/src/session.rs crates/ui-egui/src/backstage.rs crates/ui-egui/src/lib.rs crates/ui-egui/src/start_view.rs
 #, fuzzy
 msgid "Mail"
 msgstr "メール"
@@ -10290,6 +10305,11 @@ msgstr "メール、予定表、連絡先、タスクを Rust でゼロから開
 #. name
 #: crates/ui-egui/src/account_setup.rs
 msgid "Mail, calendars and address books"
+msgstr ""
+
+#. interface
+#: crates/ui-egui/src/backstage.rs
+msgid "Mail, or the module that was open when MailCraft was closed: Mail, Calendar, People or Tasks."
 msgstr ""
 
 #. interface
@@ -10847,6 +10867,11 @@ msgstr "検証済みにする"
 #, fuzzy
 msgid "Marked as read"
 msgstr "開封済みにしました"
+
+#. interface
+#: crates/ui-egui/src/mail_view.rs
+msgid "Marked on top"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/find_replace.rs
@@ -13279,6 +13304,11 @@ msgstr "オフライン"
 msgid "Older"
 msgstr "それ以前"
 
+#. command label, interface
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/ribbon.rs
+msgid "Older Mail by Month and Year"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/mail_view.rs
 #, fuzzy
@@ -13751,18 +13781,6 @@ msgstr "返信と転送を新しいウィンドウで開く"
 msgid "Open Result from the Server"
 msgstr "サーバーからの結果を開く"
 
-#. ribbon
-#: crates/ui-egui/src/ribbon.rs
-msgid ""
-"Open Shared\n"
-"Address Book"
-msgstr ""
-
-#. command label, interface
-#: crates/engine/src/cmd/contacts_opened.rs crates/ui-egui/src/dialogs.rs
-msgid "Open Shared Address Book"
-msgstr ""
-
 #. command label, interface
 #: crates/engine/src/cmd/calendar_opened.rs crates/ui-egui/src/backstage.rs crates/ui-egui/src/dialogs.rs
 #, fuzzy
@@ -13938,11 +13956,6 @@ msgstr "OpenPGP 鍵"
 
 #. interface
 #: crates/ui-egui/src/open_shared.rs
-msgid "Opened the address book of {address}. It is read at the next Send/Receive, and kept on this computer only."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/open_shared.rs
 #, fuzzy
 msgid "Opened the calendar of {name}. It is listed under Shared Calendars, on this computer only."
 msgstr "{name}の予定表を開きました。共有予定表の下に表示されますが、このコンピューター上のみです。"
@@ -13958,11 +13971,6 @@ msgstr "鍵で開きました。内容はメモリ内にのみ保持され、保
 #, fuzzy
 msgid "Opened with {owner}'s sign-in. It needs Full Access to the mailbox, which your organisation's administrator gives. Microsoft asks you once to let MailCraft read and change shared mailboxes. What you change in it goes to it. Mail you write in it is from its address, and sending as it needs Send As or Send on Behalf permission: Microsoft asks you once more at your first send."
 msgstr "{owner}のサインインで開きました。メールボックスへのフル アクセス権が必要で、組織の管理者が付与します。MailCraft に共有メールボックスの読み取りと変更を許可するよう、Microsoft から 1 回確認があります。メールボックス内で行った変更はそのメールボックスに反映されます。そこで書いたメールはそのアドレスからの送信になり、そのアドレスとして送信するには「代理で送信」または「差出人として送信」の権限が必要です。最初の送信時に、Microsoft からもう 1 回確認があります。"
-
-#. interface
-#: crates/ui-egui/src/dialogs.rs
-msgid "Opened with {owner}'s sign-in. It needs Full Access to the mailbox, which your organisation's administrator gives. What you change in it goes to it. Mail you write in it is from its address, and sending as it needs Send As or Send on Behalf permission, which the administrator also gives."
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/attachment_open.rs
@@ -14441,7 +14449,7 @@ msgid "Pending development"
 msgstr "開発予定"
 
 #. android, command label, interface, name, ribbon location
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/CalendarEditor.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/Navigation.kt crates/engine/src/cmd/contacts_opened.rs crates/engine/src/cmd/people.rs crates/engine/src/cmd/people_merge.rs crates/engine/src/cmd/view.rs crates/engine/src/session.rs crates/ui-egui/src/people_view.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/CalendarEditor.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/Navigation.kt crates/engine/src/cmd/people.rs crates/engine/src/cmd/people_merge.rs crates/engine/src/cmd/view.rs crates/engine/src/session.rs crates/ui-egui/src/people_view.rs
 #, fuzzy
 msgid "People"
 msgstr "連絡先"
@@ -15116,16 +15124,6 @@ msgstr "Outlook からお気に入りを今すぐ再取得する"
 
 #. interface
 #: crates/ui-egui/src/dialogs.rs
-msgid "Read with {owner}'s sign-in, for as long as you keep it: the person has to have shared their address book with you. It is kept on this computer only, and read at the next Send/Receive."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/dialogs.rs
-msgid "Read with {owner}'s sign-in, for as long as you keep it: the person has to have shared their calendar with you. It is kept on this computer only, and read at the next Send/Receive."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/dialogs.rs
 #, fuzzy
 msgid "Read with {owner}'s sign-in, for as long as you keep it: the person has to have shared their calendar with you. It is kept on this computer only: it won't appear in Outlook or on your other devices. Microsoft asks you once to let MailCraft read other people's calendars."
 msgstr "{owner}のサインインで、保持している間は読み取ります。相手から予定表が共有されている必要があります。このコンピューター上のみに保存され、Outlook や他のデバイスには表示されません。他の人の予定表の読み取りを MailCraft に許可するよう、Microsoft から 1 回確認があります。"
@@ -15545,11 +15543,6 @@ msgstr "定期的な設定の削除"
 #, fuzzy
 msgid "Remove Reminder"
 msgstr "アラームの削除"
-
-#. command label
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "Remove Shared Address Book"
-msgstr ""
 
 #. command label, interface
 #: crates/engine/src/cmd/calendar_opened.rs crates/ui-egui/src/calendar_view.rs crates/ui-egui/src/dialogs.rs
@@ -16074,7 +16067,7 @@ msgstr ""
 "逆順に"
 
 #. command label, interface
-#: crates/engine/src/cmd/view.rs crates/ui-egui/src/mail_view.rs
+#: crates/engine/src/cmd/view.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/columns.rs
 #, fuzzy
 msgid "Reverse Sort"
 msgstr "並べ替えを逆順に"
@@ -18350,9 +18343,8 @@ msgstr "署名"
 
 #. interface
 #: crates/ui-egui/src/signatures.rs
-#, fuzzy
-msgid "Signatures are kept on this computer. They can't be kept in step with Outlook: on another device set them up there, or paste one from Outlook on the web (Settings › Signatures)."
-msgstr "署名はこのコンピューターに保存されます。Outlook と同期を保つことはできません。他のデバイスではそこで設定するか、Outlook on the web (設定 › 署名) から貼り付けてください。"
+msgid "Signatures are kept on this computer. They can't be kept in step with Outlook: on another device set them up there, or paste one from Outlook on the web (Settings › Signatures). An Exchange server account takes in the one saved there, under a name for the account, and only reads it."
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/ribbon.rs
@@ -18463,7 +18455,7 @@ msgid "Single Line"
 msgstr "1 行"
 
 #. interface, name, ribbon location
-#: crates/engine/src/cmd/picture.rs crates/engine/src/session.rs crates/ui-egui/src/folder_properties.rs crates/ui-egui/src/signatures.rs
+#: crates/engine/src/cmd/picture.rs crates/engine/src/session.rs crates/ui-egui/src/folder_properties.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/signatures.rs
 #, fuzzy
 msgid "Size"
 msgstr "サイズ"
@@ -18718,6 +18710,11 @@ msgstr "この予定表を他の予定表と並べて表示します"
 msgid "Start"
 msgstr "開始"
 
+#. command label
+#: crates/ui-egui/src/lib.rs
+msgid "Start In"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/opening.rs
 #, fuzzy
@@ -18929,7 +18926,7 @@ msgid "Subfolders"
 msgstr "サブフォルダー"
 
 #. android, interface, name
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/printing.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt crates/engine/src/session.rs crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/printing.rs
 #, fuzzy
 msgid "Subject"
 msgstr "件名"
@@ -19534,11 +19531,6 @@ msgid "That is not a sender's address"
 msgstr "差出人のアドレスではありません"
 
 #. what a command says
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "That is this account's own address: its own address book is there already."
-msgstr ""
-
-#. what a command says
 #: crates/engine/src/cmd/calendar_opened.rs
 #, fuzzy
 msgid "That is this account's own address: its own calendar is there already."
@@ -19829,36 +19821,6 @@ msgstr "アカウントのサーバーから、この会議の参加用リンク
 #, fuzzy
 msgid "The account's server makes it when the meeting is sent; the link to join by comes back with it."
 msgstr "会議の送信時にアカウントのサーバーが作成し、参加用のリンクも一緒に返されます。"
-
-#. what a command says
-#: crates/engine/src/cmd/people.rs
-msgid "The address book \"{name}\" can only be read: the server hasn't given this account permission to change its contacts."
-msgstr ""
-
-#. what a command says
-#: crates/engine/src/cmd/people.rs
-msgid "The address book \"{name}\" is no longer available. Send/Receive may bring it back, and the contact can be changed then."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/forms.rs
-msgid "The address book chosen is no longer available. Send/Receive may bring it back, and the contact can be saved then."
-msgstr ""
-
-#. what a command says
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "The address book of {address} is open already."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/people_view.rs
-msgid "The address book this contact came from can only be read: the server hasn't given this account permission to change its contacts."
-msgstr ""
-
-#. interface
-#: crates/ui-egui/src/people_view.rs
-msgid "The address book this contact came from is no longer in the account's list, so changes here could not reach the server. Send/Receive may bring it back."
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/dav_settings.rs
@@ -20372,11 +20334,6 @@ msgstr "ダウンロードが中止されました。"
 #, fuzzy
 msgid "The draft isn't open any more"
 msgstr "下書きはもう開かれていません"
-
-#. interface
-#: crates/ui-egui/src/dialogs.rs
-msgid "The e-mail address of the person whose address book you want to open"
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/dialogs.rs
@@ -22749,7 +22706,7 @@ msgid "This mailbox was opened from a file. Its accounts connect to:"
 msgstr "このメールボックスはファイルから開かれました。アカウントの接続先:"
 
 #. interface
-#: crates/ui-egui/src/lib.rs
+#: crates/ui-egui/src/dav_settings.rs crates/ui-egui/src/lib.rs
 #, fuzzy
 msgid "This mailbox was opened from a file: confirm its servers first"
 msgstr "このメールボックスはファイルから開かれました。先にサーバーを確認してください"
@@ -23302,7 +23259,7 @@ msgid "Title"
 msgstr "タイトル"
 
 #. android, interface
-#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/meeting_dialogs.rs crates/ui-egui/src/meeting_dialogs/share.rs
+#: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ComposerScreen.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MessageHeader.kt crates/ui-egui/src/advanced_search.rs crates/ui-egui/src/compose.rs crates/ui-egui/src/mail_view/columns.rs crates/ui-egui/src/meeting_dialogs.rs crates/ui-egui/src/meeting_dialogs/share.rs
 #, fuzzy
 msgid "To"
 msgstr "宛先"
@@ -23688,11 +23645,6 @@ msgid "Typing * or - and a space at the start of a line starts a bulleted list, 
 msgstr "行頭で * または - とスペースを入力すると箇条書き、1. または 1) を入力すると段落番号が始まります。元に戻すと、入力した内容に戻ります。"
 
 #. interface
-#: crates/ui-egui/src/people_view.rs
-msgid "Unavailable"
-msgstr ""
-
-#. interface
 #: crates/ui-egui/src/import_pst.rs
 #, fuzzy
 msgid "Under a folder on this computer:"
@@ -23733,6 +23685,11 @@ msgstr "{what}を元に戻す"
 #, fuzzy
 msgid "Unfolded"
 msgstr "展開されています"
+
+#. interface
+#: crates/ui-egui/src/mail_view.rs
+msgid "Unmarked on top"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/mail_view.rs
@@ -24369,6 +24326,11 @@ msgstr "コピーまたは切り取りした内容を貼り付けられる時間
 msgid "What was cut has changed since; cut it again to paste it"
 msgstr "切り取った内容がその後変更されました。貼り付けるには、もう一度切り取ってください"
 
+#. name
+#: crates/ui-egui/src/start_view.rs
+msgid "What was open when it was closed"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/graph_fetch.rs
 #, fuzzy
@@ -24436,6 +24398,11 @@ msgstr "新機能と入手方法:"
 #, fuzzy
 msgid "When"
 msgstr "日時"
+
+#. interface
+#: crates/ui-egui/src/backstage.rs
+msgid "When MailCraft starts, show"
+msgstr ""
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ReadingPrefs.kt
@@ -25241,7 +25208,7 @@ msgid "Zoom the Message"
 msgstr "メッセージをズーム"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/mail_view.rs crates/ui-egui/src/mail_view/columns.rs
 #, fuzzy
 msgid "[Draft]"
 msgstr "[下書き]"
@@ -25691,11 +25658,6 @@ msgstr "先にアカウントを追加してください (ファイル › ア�
 #, fuzzy
 msgid "add at least one recipient"
 msgstr "受信者を 1 人以上追加してください"
-
-#. what a command says, why a command can't run
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "address books open under an Exchange server account"
-msgstr ""
 
 #. interface
 #: crates/ui-egui/src/agent_gate.rs
@@ -26663,16 +26625,6 @@ msgstr "ID {account}のアカウントはありません"
 msgid "no account with id {id}"
 msgstr "ID {id}のアカウントはありません"
 
-#. why a command can't run
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "no address book was opened by address"
-msgstr ""
-
-#. what a command says
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "no address book {address} is open"
-msgstr ""
-
 #. why a mail server couldn't be used
 #: crates/net/src/transport.rs
 #, fuzzy
@@ -26700,11 +26652,6 @@ msgstr "ID {id}の予定表はありません"
 #. what a command says
 #: crates/engine/src/cmd/dav_sync.rs
 msgid "no change of event {id} is waiting for you"
-msgstr ""
-
-#. what a command says
-#: crates/engine/src/cmd/dav_sync.rs
-msgid "no change of that contact is waiting for you"
 msgstr ""
 
 #. what a command says
@@ -26748,6 +26695,11 @@ msgstr "ID {p}のフォルダーはありません"
 #, fuzzy
 msgid "no free name for the folder {name}"
 msgstr "フォルダー {name}に使用できる名前がありません"
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "no group of this folder is collapsed"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/backstage.rs
@@ -27216,6 +27168,11 @@ msgstr "先に、編集中の署名を保存するか閉じてください"
 msgid "save the mailbox to a file first: the switch keeps a copy of it beside that file"
 msgstr "先にメールボックスをファイルに保存してください。切り替えると、そのファイルの隣にコピーが保存されます"
 
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "select a collapsed group first"
+msgstr ""
+
 #. what a command says, why a command can't run
 #: crates/engine/src/cmd/contacts_move.rs crates/engine/src/cmd/people.rs
 #, fuzzy
@@ -27233,6 +27190,11 @@ msgstr "先にスレッド表示でスレッドを選択してください"
 #, fuzzy
 msgid "select a message first"
 msgstr "先にメッセージを選択してください"
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "select a message in a list arranged in groups first"
+msgstr ""
 
 #. what a command says, why a command can't run
 #: crates/engine/src/cmd/tasks.rs crates/engine/src/cmd/tasks/status.rs
@@ -27317,8 +27279,13 @@ msgid "shared mailbox"
 msgstr "共有メールボックス"
 
 #. what a command says, why a command can't run
-#: crates/engine/src/cmd/shared.rs crates/model/src/mailbox.rs
-msgid "shared mailboxes open under a Microsoft or Exchange server account"
+#: crates/engine/src/cmd/shared.rs
+msgid "shared mailboxes open under an account kept in step through Microsoft Graph"
+msgstr ""
+
+#. what a command says
+#: crates/model/src/mailbox.rs
+msgid "shared mailboxes open under an account that is kept in step through Microsoft Graph"
 msgstr ""
 
 #. what a command says
@@ -27388,20 +27355,10 @@ msgid "subject or body contains {words}"
 msgstr "件名または本文に{words}を含む"
 
 #. what a command says
-#: crates/engine/src/cmd/contacts_opened.rs
-msgid "that account can't open an address book by address"
-msgstr ""
-
-#. what a command says
 #: crates/model/src/archive.rs
 #, fuzzy
 msgid "that account isn't an online archive"
 msgstr "そのアカウントはオンライン アーカイブではありません"
-
-#. what a command says
-#: crates/engine/src/cmd/dav_sync.rs
-msgid "that change is gone"
-msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/calendar.rs
@@ -27611,7 +27568,7 @@ msgid "the account has no user name or e-mail address to sign in with"
 msgstr "アカウントにサインインに使えるユーザー名またはメール アドレスがありません"
 
 #. what a command says
-#: crates/engine/src/cmd/calendar/invitation.rs crates/engine/src/cmd/calendar_opened.rs crates/engine/src/cmd/compose.rs crates/engine/src/cmd/contacts_opened.rs crates/engine/src/cmd/react.rs crates/engine/src/cmd/unsubscribe.rs
+#: crates/engine/src/cmd/calendar/invitation.rs crates/engine/src/cmd/calendar_opened.rs crates/engine/src/cmd/compose.rs crates/engine/src/cmd/react.rs crates/engine/src/cmd/unsubscribe.rs
 #, fuzzy
 msgid "the account is gone"
 msgstr "アカウントは存在しません"
@@ -27939,6 +27896,26 @@ msgstr "このアカウントのフォルダーはまだ読み込まれていま
 msgid "the font to print in can't be read"
 msgstr "印刷用のフォントを読み取れません"
 
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "the group is collapsed"
+msgstr ""
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "the group is open"
+msgstr ""
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "the groups of a list arranged by category don't collapse"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/view.rs
+msgid "the heading \"{group}\" is longer than 254 characters"
+msgstr ""
+
 #. what a command says
 #: crates/engine/src/import_pst.rs
 #, fuzzy
@@ -27974,6 +27951,11 @@ msgstr "前回の送受信で問題がありました"
 #, fuzzy
 msgid "the last calendar can't be deleted"
 msgstr "最後の予定表は削除できません"
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "the list isn't shown in groups"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/folder.rs
@@ -28990,6 +28972,11 @@ msgid "this directory was for another account, not for {name}"
 msgstr ""
 
 #. what a command says
+#: crates/engine/src/cmd/ews_directory.rs
+msgid "this directory was read from another server or user than {name}'s"
+msgstr ""
+
+#. what a command says
 #: crates/engine/src/cmd/remote.rs
 #, fuzzy
 msgid "this download was for another account, not for {name}"
@@ -29249,6 +29236,11 @@ msgstr "メールの送信はそちらで行われます。招待への返答は
 #, fuzzy
 msgid "which sends its mail: send this message from another account, or save it as a draft to send it from that version"
 msgstr "メールの送信はそちらで行われます。このメッセージを別のアカウントから送信するか、下書きとして保存してそちらのバージョンから送信してください"
+
+#. why a command can't run
+#: crates/engine/src/cmd/view.rs
+msgid "while something is searched for, every group shows whole"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/auto_replies.rs
@@ -29769,6 +29761,12 @@ msgid "{names} are still being sent to their servers: try again shortly."
 msgstr "{names}をまだサーバーに送信中です。しばらくしてからもう一度お試しください。"
 
 #. interface
+#: crates/ui-egui/src/mail_view.rs
+msgid "{name} ({n} message)"
+msgid_plural "{name} ({n} messages)"
+msgstr[0] ""
+
+#. interface
 #: crates/ui-egui/src/reading/invitation.rs
 #, fuzzy
 msgid "{name} accepted this meeting."
@@ -29835,7 +29833,7 @@ msgid "{name} has declined this meeting."
 msgstr "{name}がこの会議を辞退しました。"
 
 #. what a command says
-#: crates/engine/src/cmd/ews_directory.rs crates/engine/src/cmd/ews_mail.rs
+#: crates/engine/src/cmd/ews_directory.rs
 msgid "{name} has no Exchange server account it is opened through"
 msgstr ""
 
@@ -30446,6 +30444,12 @@ msgstr[0] "アドレス一覧で{n} 件見つかりました"
 msgid "{n} group of contacts was merged."
 msgid_plural "{n} groups of contacts were merged."
 msgstr[0] "連絡先のグループ {n} 件を統合しました。"
+
+#. interface
+#: crates/ui-egui/src/lib.rs
+msgid "{n} group stayed open: it can't be kept collapsed"
+msgid_plural "{n} groups stayed open: they can't be kept collapsed"
+msgstr[0] ""
 
 #. date and time, interface
 #: crates/i18n/src/date.rs crates/ui-egui/src/reminders.rs
@@ -31420,6 +31424,10 @@ msgstr "−バイナリ"
 #, fuzzy
 msgid "−Lines"
 msgstr "−行"
+
+#, fuzzy
+#~ msgid "Signatures are kept on this computer. They can't be kept in step with Outlook: on another device set them up there, or paste one from Outlook on the web (Settings › Signatures)."
+#~ msgstr "署名はこのコンピューターに保存されます。Outlook と同期を保つことはできません。他のデバイスではそこで設定するか、Outlook on the web (設定 › 署名) から貼り付けてください。"
 
 #, fuzzy
 #~ msgid "Calendars and Contacts"
