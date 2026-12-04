@@ -14917,7 +14917,7 @@ msgid_plural "Printing {n} pages on {printer}. Only the first {n} pages are prin
 msgstr[0] "正在 {printer} 上打印 {n} 页。仅打印前 {n} 页：其余部分被省略"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/classic_menus.rs crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "Print…"
 msgstr "打印…"

@@ -14976,7 +14976,7 @@ msgstr[1] "Drukowanie {n} stron na {printer}. Drukowane są tylko pierwsze {n} s
 msgstr[2] "Drukowanie {n} stron na {printer}. Drukowanych jest tylko pierwszych {n} stron: reszta zostaje pominięta"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/classic_menus.rs crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "Print…"
 msgstr "Drukuj…"

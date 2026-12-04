@@ -15001,7 +15001,7 @@ msgstr[2] "Tiskanje {n} strani na {printer}. Natisnjene so samo prve {n} strani:
 msgstr[3] "Tiskanje {n} strani na {printer}. Natisne se samo prvih {n} strani: ostalo je izpuščeno"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/classic_menus.rs crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "Print…"
 msgstr "Natisni…"

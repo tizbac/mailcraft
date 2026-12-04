@@ -14947,7 +14947,7 @@ msgstr[0] "Imprimindo {n} página em {printer}. Somente a primeira página é im
 msgstr[1] "Imprimindo {n} páginas em {printer}. Somente as primeiras {n} páginas são impressas: o restante fica de fora"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/classic_menus.rs crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "Print…"
 msgstr "Imprimir…"

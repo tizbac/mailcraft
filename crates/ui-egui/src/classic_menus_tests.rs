@@ -249,6 +249,7 @@ fn each_group_stands_under_the_menu_its_work_is() {
     let all = menu_commands(&app, &tabs(&app), "File");
     assert!(all.contains(&"mail.new"), "a new message is File's");
     assert!(all.contains(&"file.save"), "keeping the mailbox is File's");
+    assert!(all.contains(&"file.print"), "printing what is in front is File's");
     let view = menu_commands(&app, &tabs(&app), "View");
     assert!(view.contains(&"view.density"), "how the list reads is View's");
     let tools = menu_commands(&app, &tabs(&app), "Tools");

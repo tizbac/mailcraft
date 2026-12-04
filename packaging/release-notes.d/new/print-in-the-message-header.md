@@ -1,0 +1,1 @@
+- **Print** now stands with the message: the reading pane's header and a message window's toolbar have a Print button beside Reply, Reply All, Forward and Delete (Ctrl+P), each printing the message in front of you — the one that window shows, not whatever the list has selected. File › Print and the ribbon's Respond › Print are as they were.

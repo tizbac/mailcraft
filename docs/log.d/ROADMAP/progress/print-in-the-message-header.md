@@ -1,0 +1,1 @@
+| 2026-12-04 | Print where the message is: the reading pane's header and a message window's toolbar carry a Print button for the message in front (Ctrl+P), and the classic menu bar's File menu has Print… |

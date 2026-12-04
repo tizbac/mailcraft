@@ -1,0 +1,1 @@
+| 2026-12-04 | patch | The hit map records a message's header buttons as `paneAction` (by the command they run) and a message window's toolbar as `windowReply`, `windowReplyAll`, `windowForward`, `windowDelete`, `windowPrint`, `windowFlag`, `windowUnread` (by the message's id) |

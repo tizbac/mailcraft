@@ -14511,7 +14511,7 @@ msgstr[0] "{n} pagina afdrukken op {printer}. Alleen de eerste pagina wordt afge
 msgstr[1] "{n} pagina's afdrukken op {printer}. Alleen de eerste {n} pagina's worden afgedrukt: de rest blijft weg"
 
 #. interface
-#: crates/ui-egui/src/mail_view.rs
+#: crates/ui-egui/src/classic_menus.rs crates/ui-egui/src/mail_view.rs
 #, fuzzy
 msgid "Print…"
 msgstr "Afdrukken…"

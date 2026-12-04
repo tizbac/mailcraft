@@ -140,6 +140,7 @@ pub(crate) fn bar_for(app: &MailApp, tabs: &[&'static str]) -> Vec<MenuBar> {
         Entry::Line,
         Entry::Run { label: tl_later!("Open & Export…"), command: "ui.backstage", params: json!({"value": true, "page": "open"}) },
         Entry::Run { label: tl_later!("Save Mailbox"), command: "file.save", params: json!({}) },
+        Entry::Run { label: tl_later!("Print…"), command: "file.print", params: json!({}) },
         Entry::Line,
         Entry::Run { label: tl_later!("Info"), command: "ui.backstage", params: json!({"value": true, "page": "info"}) },
         Entry::Run { label: tl_later!("Options"), command: "ui.backstage", params: json!({"value": true, "page": "options"}) },

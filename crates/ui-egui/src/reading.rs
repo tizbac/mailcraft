@@ -43,6 +43,8 @@ mod images_tests;
 mod invitation;
 #[cfg(test)]
 mod picture_rgba_tests;
+#[cfg(test)]
+mod print_tests;
 // Readable from `crate::fonts`' tests, which lay a message out to see what it is drawn in.
 mod copy_html;
 #[cfg(test)]
@@ -561,18 +563,42 @@ pub fn blocks_of(m: &Message) -> Vec<Block> {
 }
 
 /// The actions on a message that is being read, as the pane's header and a message window's
-/// toolbar offer them: icon, label, command. The window adds its own to these.
-pub(crate) const ACTIONS: [(&str, &str, &str); 4] = [
+/// toolbar offer them: icon, label, command. The window adds its own to these. Print is among
+/// them: the ribbon has it under Forward, the row's menu under Print…, and Ctrl+P runs it, but a
+/// message in front of the owner is what they mean to print.
+pub(crate) const ACTIONS: [(&str, &str, &str); 5] = [
     ("reply", "Reply", "mail.reply"),
     ("replyAll", "Reply All", "mail.replyAll"),
     ("forward", "Forward", "mail.forward"),
     ("delete", "Delete", "mail.delete"),
+    ("print", "Print", "file.print"),
 ];
 
 /// Whether the date goes on a line of its own: the pane is too narrow to give the sender a
 /// useful row beside it.
 pub(crate) fn header_date_on_own_line(row: f32, date: f32) -> bool {
     row - date < 220.0
+}
+
+/// The buttons a message's header offers in the reading pane: the actions of [`ACTIONS`], with
+/// React between Forward and Delete (#1544). Each is recorded in the hit map under the command it
+/// runs, so the control channel and a test can reach it by name.
+fn header_actions(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>) {
+    ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+    for (icon, label, id) in ACTIONS.iter().rev() {
+        let sc = crate::widgets::shortcut_text(app, id);
+        // Print takes the message whose header this is, not whatever the list has selected: the
+        // owner is looking at this one.
+        let params = if *id == "file.print" { json!({"id": m.id}) } else { json!({}) };
+        let resp = crate::widgets::icon_button(ui, icon, &format!("{} ({sc})", tl!(label)), 17.0, true);
+        app.hit.add("paneAction", crate::ribbon::hit_id(id), resp.rect);
+        if resp.clicked() {
+            let _ = app.run(id, params);
+        }
+        if *id == "mail.delete" {
+            ui.push_id(("react", m.id), |ui| react::button(app, ui, m));
+        }
+    }
 }
 
 fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictures: impl FnOnce(&mut MailApp, &mut Ui, &Tokens)) {
@@ -588,28 +614,34 @@ fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictur
         unsubscribe::bar(app, ui, m, place, &t);
         // What checking its Digital signature found (#30).
         signature::bar(app, ui, m, place, &t);
-        // Subject, with the actions on the right (a window has them in its toolbar).
-        ui.horizontal(|ui| {
-            let subject = if m.subject.trim().is_empty() { tl!("(no subject)") } else { m.subject.as_str() };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                if place == Place::Pane {
-                    for (icon, tip, id) in ACTIONS.iter().rev() {
-                        let sc = crate::widgets::shortcut_text(app, id);
-                        if crate::widgets::icon_button(ui, icon, &format!("{} ({sc})", tl!(tip)), 17.0, true).clicked() {
-                            let _ = app.run(id, json!({}));
-                        }
-                        // React sits between Forward and Delete (#1544).
-                        if *id == "mail.delete" {
-                            ui.push_id(("react", m.id), |ui| react::button(app, ui, m));
-                        }
+        // Subject, with the actions on the right (a window has them in its toolbar). A pane too
+        // narrow for both gives the actions a row of their own above the subject: the subject then
+        // has the width of the pane instead of what the buttons leave it, rather than one letter a
+        // line. Six buttons of about 25 points each, and 120 points left for the subject to read.
+        let subject = if m.subject.trim().is_empty() { tl!("(no subject)") } else { m.subject.as_str() };
+        let room = ui.available_width();
+        let tight = place == Place::Pane && room < (ACTIONS.len() as f32 + 1.0) * 25.0 + 120.0;
+        if tight {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| header_actions(app, ui, m));
+            });
+            fields.add(ui, select::Field::Subject, egui::Label::new(egui::RichText::new(subject).font(semibold(17.0)).color(t.text)).wrap());
+        } else {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if place == Place::Pane {
+                        header_actions(app, ui, m);
                     }
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                    fields.add(ui, select::Field::Subject, egui::Label::new(egui::RichText::new(subject).font(semibold(17.0)).color(t.text)).wrap());
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                        fields.add(
+                            ui,
+                            select::Field::Subject,
+                            egui::Label::new(egui::RichText::new(subject).font(semibold(17.0)).color(t.text)).wrap(),
+                        );
+                    });
                 });
             });
-        });
+        }
         ui.add_space(4.0);
         // Who and when.
         ui.horizontal(|ui| {

@@ -1,0 +1,1 @@
+| 2026-12-04 | minor | Print added where a message is read: the reading pane's header, a message window's toolbar and the classic menu bar's File menu all have it, each printing the message in front of the owner |
