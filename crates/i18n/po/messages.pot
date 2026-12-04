@@ -2218,6 +2218,11 @@ msgstr ""
 msgid "Attach Item"
 msgstr ""
 
+#. command label
+#: crates/engine/src/cmd/compose.rs
+msgid "Attach Message"
+msgstr ""
+
 #. interface, name
 #: crates/ui-egui/src/pick_item.rs
 msgid "Attach a Contact Card"
@@ -5068,6 +5073,11 @@ msgstr ""
 msgid "Drop Cap"
 msgstr ""
 
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "Drop a message here to attach it"
+msgstr ""
+
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/TaskEditorScreen.kt crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 msgid "Due"
@@ -5205,6 +5215,11 @@ msgstr ""
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
 msgid "Edit account"
+msgstr ""
+
+#. command label, interface, ribbon
+#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/ribbon.rs
+msgid "Edit as New Message"
 msgstr ""
 
 #. android
@@ -11546,6 +11561,11 @@ msgstr ""
 #. interface
 #: crates/ui-egui/src/backstage.rs
 msgid "Open a mailbox of your organisation that you were given Full Access to, such as a team's, under this account"
+msgstr ""
+
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Open a message as a new one to write and send"
 msgstr ""
 
 #. ribbon
@@ -21579,6 +21599,11 @@ msgstr ""
 msgid "at most 200 messages can be forwarded together"
 msgstr ""
 
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "at most {n} messages can be attached at once"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/dialogs.rs
 msgctxt "between e-mail addresses"
@@ -22983,6 +23008,11 @@ msgid "that message is a draft: open it to send it"
 msgstr ""
 
 #. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "that message is a draft: open it to write it"
+msgstr ""
+
+#. what a command says
 #: crates/engine/src/cmd/send_later.rs
 msgid "that message is being sent now"
 msgstr ""
@@ -23505,6 +23535,11 @@ msgstr ""
 #. what a command says
 #: crates/engine/src/cmd/mail.rs
 msgid "the message isn't Encrypted"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "the messages attached together are larger than {mb} MB"
 msgstr ""
 
 #. what a command says
@@ -24364,7 +24399,17 @@ msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
+msgid "this message isn't downloaded: open it once you're online, then edit it as a new message"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
 msgid "this message isn't downloaded: open it once you're online, then send it again"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "this message was Encrypted when it was sent, and can't be opened as a new one until MailCraft can decrypt"
 msgstr ""
 
 #. what a command says
@@ -25684,6 +25729,13 @@ msgstr[1] ""
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListScreen.kt apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/NoticeActions.kt
 msgid "{n} message archived"
 msgid_plural "{n} messages archived"
+msgstr[0] ""
+msgstr[1] ""
+
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "{n} message attached"
+msgid_plural "{n} messages attached"
 msgstr[0] ""
 msgstr[1] ""
 

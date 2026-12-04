@@ -17,6 +17,8 @@ mod font_tests;
 pub(crate) mod from_list;
 #[cfg(test)]
 mod from_list_tests;
+#[cfg(test)]
+mod message_drop_tests;
 mod picture_size;
 #[cfg(test)]
 mod picture_tests;
@@ -357,6 +359,50 @@ pub(crate) fn show_in(app: &mut MailApp, ui: &mut Ui, window: Option<u64>, keybo
             }
         });
     });
+
+    // A message dragged from the list, let go over the one being written, goes into it.
+    take_dropped_messages(app, ui);
+}
+
+/// The most messages one drag attaches to the message being written.
+const MOST_DROPPED: usize = 20;
+
+/// Messages dragged from the list and let go over the message being written are attached to it
+/// whole, as Attach Item and Forward as Attachment attach a message. While they are over it the
+/// panel is outlined, and the pointer is the one that says a drop is welcome.
+fn take_dropped_messages(app: &mut MailApp, ui: &mut Ui) {
+    let panel = ui.min_rect();
+    if panel.width() < 2.0 || panel.height() < 2.0 {
+        return;
+    }
+    let resp = ui.interact(panel, ui.scope_id().with("compose_message_drop"), Sense::hover());
+    if resp.dnd_hover_payload::<crate::mail_view::MessageDrag>().is_none() {
+        return;
+    }
+    crate::drag_pointer::note_folder(ui.ctx(), true);
+    app.hit.add("composeDrop", 0, panel);
+    let t = Tokens::get(ui.ctx());
+    let at = panel.shrink(6.0);
+    ui.painter().rect_filled(at, 6.0, t.hover);
+    ui.painter().rect_stroke(at, 6.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    paint_clipped(
+        ui.painter(),
+        pos2(at.min.x + 12.0, at.min.y + 12.0),
+        (at.width() - 24.0).max(0.0),
+        tl!("Drop a message here to attach it"),
+        regular(12.0),
+        t.accent,
+    );
+    if let Some(drag) = resp.dnd_release_payload::<crate::mail_view::MessageDrag>() {
+        let ids: Vec<u64> = drag.0.iter().copied().take(MOST_DROPPED).collect();
+        match app.run("compose.attachMessage", json!({"ids": ids})) {
+            Ok(out) => {
+                let n = out["attached"].as_u64().unwrap_or(0);
+                app.status(tln!(n, "{n} message attached", "{n} messages attached"));
+            }
+            Err(e) => app.status(e),
+        }
+    }
 }
 
 /// What the message will be at Send, shown before it (#30 R16a): Digitally signed, with which

@@ -2646,6 +2646,11 @@ msgstr "Dosya Ekle"
 msgid "Attach Item"
 msgstr "Öğe Ekle"
 
+#. command label
+#: crates/engine/src/cmd/compose.rs
+msgid "Attach Message"
+msgstr ""
+
 #. interface, name
 #: crates/ui-egui/src/pick_item.rs
 #, fuzzy
@@ -6053,6 +6058,11 @@ msgstr "Göndermediğiniz taslaklar sunucudaki Taslaklar klasörüne gider. Yaln
 msgid "Drop Cap"
 msgstr "Başlangıcı Büyüt"
 
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "Drop a message here to attach it"
+msgstr ""
+
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/TaskEditorScreen.kt crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 #, fuzzy
@@ -6219,6 +6229,11 @@ msgstr "Görevi Düzenle"
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
 msgid "Edit account"
+msgstr ""
+
+#. command label, interface, ribbon
+#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/ribbon.rs
+msgid "Edit as New Message"
 msgstr ""
 
 #. android
@@ -10340,7 +10355,6 @@ msgstr ""
 #, fuzzy
 msgid "Mail, or the module that was open when MailCraft was closed: Mail, Calendar, People or Tasks."
 msgstr "Posta veya MailCraft kapatıldığında açık olan modül: Posta, Takvim, Kişiler ya da Görevler."
-(i18n: the catalogues after the rebase)
 
 #. interface
 #: crates/ui-egui/src/graph_switch.rs
@@ -13832,6 +13846,11 @@ msgstr "Paylaşılan Takvimi Aç…"
 #, fuzzy
 msgid "Open a mailbox of your organisation that you were given Full Access to, such as a team's, under this account"
 msgstr "Kuruluşunuzda size Tam Erişim verilen bir posta kutusunu (örneğin bir ekip posta kutusunu) bu hesap altında açın"
+
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Open a message as a new one to write and send"
+msgstr ""
 
 #. ribbon
 #: crates/ui-egui/src/ribbon.rs
@@ -18757,7 +18776,6 @@ msgstr "Başlat"
 #, fuzzy
 msgid "Start In"
 msgstr "Başlangıç Görünümü"
-(i18n: the catalogues after the rebase)
 
 #. interface
 #: crates/ui-egui/src/opening.rs
@@ -24417,7 +24435,6 @@ msgstr "Kesilen öğe o zamandan beri değişti; yapıştırmak için yeniden ke
 #, fuzzy
 msgid "What was open when it was closed"
 msgstr "Kapatıldığında açık olan"
-(i18n: the catalogues after the rebase)
 
 #. interface
 #: crates/ui-egui/src/graph_fetch.rs
@@ -24492,7 +24509,6 @@ msgstr "Ne zaman"
 #, fuzzy
 msgid "When MailCraft starts, show"
 msgstr "MailCraft başladığında göster"
-(i18n: the catalogues after the rebase)
 
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/ReadingPrefs.kt
@@ -25866,6 +25882,11 @@ msgstr "{date} tarihinde geldi"
 #, fuzzy
 msgid "at most 200 messages can be forwarded together"
 msgstr "en fazla 200 ileti birlikte iletilebilir"
+
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "at most {n} messages can be attached at once"
+msgstr ""
 
 #. interface
 #: crates/ui-egui/src/dialogs.rs
@@ -27542,6 +27563,11 @@ msgid "that message is a draft: open it to send it"
 msgstr "bu ileti bir taslak: göndermek için açın"
 
 #. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "that message is a draft: open it to write it"
+msgstr ""
+
+#. what a command says
 #: crates/engine/src/cmd/send_later.rs
 #, fuzzy
 msgid "that message is being sent now"
@@ -28161,6 +28187,11 @@ msgstr "ileti düz metin biçiminde; önce HTML biçimine geçirin"
 #, fuzzy
 msgid "the message isn't Encrypted"
 msgstr "ileti Şifreli değil"
+
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "the messages attached together are larger than {mb} MB"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
@@ -29183,9 +29214,19 @@ msgstr "bu ileti zaten Ertelenenler klasöründe"
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
+msgid "this message isn't downloaded: open it once you're online, then edit it as a new message"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
 #, fuzzy
 msgid "this message isn't downloaded: open it once you're online, then send it again"
 msgstr "bu ileti indirilmemiş: çevrimiçi olduğunuzda açın, ardından yeniden gönderin"
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "this message was Encrypted when it was sent, and can't be opened as a new one until MailCraft can decrypt"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_send.rs
@@ -30729,6 +30770,13 @@ msgid "{n} message archived"
 msgid_plural "{n} messages archived"
 msgstr[0] "{n} ileti arşivlendi"
 msgstr[1] "{n} ileti arşivlendi"
+
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "{n} message attached"
+msgid_plural "{n} messages attached"
+msgstr[0] ""
+msgstr[1] ""
 
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListScreen.kt crates/ui-egui/src/forms.rs crates/ui-egui/src/lib.rs

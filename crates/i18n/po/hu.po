@@ -2643,6 +2643,11 @@ msgstr "Fájl csatolása"
 msgid "Attach Item"
 msgstr "A tétel csatolása"
 
+#. command label
+#: crates/engine/src/cmd/compose.rs
+msgid "Attach Message"
+msgstr ""
+
 #. interface, name
 #: crates/ui-egui/src/pick_item.rs
 #, fuzzy
@@ -6042,6 +6047,11 @@ msgstr "A Drafts nem küldött a Drafts a szerver. Mappa és üzenetek, amelyek 
 msgid "Drop Cap"
 msgstr "Iniciálé"
 
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "Drop a message here to attach it"
+msgstr ""
+
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/TaskEditorScreen.kt crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 #, fuzzy
@@ -6208,6 +6218,11 @@ msgstr "Feladat szerkesztése"
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
 msgid "Edit account"
+msgstr ""
+
+#. command label, interface, ribbon
+#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/ribbon.rs
+msgid "Edit as New Message"
 msgstr ""
 
 #. android
@@ -13805,6 +13820,11 @@ msgstr "Megosztott naptár megnyitása…"
 #, fuzzy
 msgid "Open a mailbox of your organisation that you were given Full Access to, such as a team's, under this account"
 msgstr "Ezzel a fiókkal megnyithat egy szervezeti postafiókot, például a csapatáét, ha teljes hozzáférést kapott hozzá"
+
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Open a message as a new one to write and send"
+msgstr ""
 
 #. ribbon
 #: crates/ui-egui/src/ribbon.rs
@@ -25816,6 +25836,11 @@ msgstr "megérkezett: {date}"
 msgid "at most 200 messages can be forwarded together"
 msgstr "legfeljebb 200 üzenet küldhető együtt"
 
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "at most {n} messages can be attached at once"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/dialogs.rs
 #, fuzzy
@@ -27489,6 +27514,11 @@ msgid "that message is a draft: open it to send it"
 msgstr "Ez az üzenet egy vázlat: nyissa meg, hogy küldje el"
 
 #. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "that message is a draft: open it to write it"
+msgstr ""
+
+#. what a command says
 #: crates/engine/src/cmd/send_later.rs
 #, fuzzy
 msgid "that message is being sent now"
@@ -28108,6 +28138,11 @@ msgstr "az üzenet egyszerű szöveg. Előbb váltson HTML-formátumra."
 #, fuzzy
 msgid "the message isn't Encrypted"
 msgstr "a levél nincs titkosítva"
+
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "the messages attached together are larger than {mb} MB"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
@@ -29130,9 +29165,19 @@ msgstr "Ez az üzenet már a Snoozed mappában van."
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
+msgid "this message isn't downloaded: open it once you're online, then edit it as a new message"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
 #, fuzzy
 msgid "this message isn't downloaded: open it once you're online, then send it again"
 msgstr "Ez az üzenet nincs letöltve: nyissa meg, ha már online van, majd küldje el újra"
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "this message was Encrypted when it was sent, and can't be opened as a new one until MailCraft can decrypt"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_send.rs
@@ -30676,6 +30721,13 @@ msgid "{n} message archived"
 msgid_plural "{n} messages archived"
 msgstr[0] "{n} üzenet archiválva"
 msgstr[1] "{n} üzenet archiválva"
+
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "{n} message attached"
+msgid_plural "{n} messages attached"
+msgstr[0] ""
+msgstr[1] ""
 
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListScreen.kt crates/ui-egui/src/forms.rs crates/ui-egui/src/lib.rs

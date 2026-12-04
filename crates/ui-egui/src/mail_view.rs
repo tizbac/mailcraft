@@ -1663,6 +1663,9 @@ fn clicks(app: &mut MailApp, ui: &Ui, resp: &egui::Response, row: &Row, m: &Mess
         mi(ui, app, "Reply and Delete", "mail.replyAndDelete", json!({}));
         mi(ui, app, "Forward", "mail.forward", json!({}));
         mi(ui, app, "Forward as Attachment", "mail.forwardAsAttachment", json!({}));
+        if !m.draft {
+            mi(ui, app, "Edit as New Message", "mail.editAsNew", json!({}));
+        }
         ui.separator();
         mi(
             ui,
@@ -1737,6 +1740,8 @@ fn clicks(app: &mut MailApp, ui: &Ui, resp: &egui::Response, row: &Row, m: &Mess
 mod account_stripe_tests;
 #[cfg(test)]
 mod density_tests;
+#[cfg(test)]
+mod edit_as_new_tests;
 #[cfg(test)]
 mod focus_stays_tests;
 #[cfg(test)]

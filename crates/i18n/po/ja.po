@@ -2640,6 +2640,11 @@ msgstr "ファイルの添付"
 msgid "Attach Item"
 msgstr "アイテムの添付"
 
+#. command label
+#: crates/engine/src/cmd/compose.rs
+msgid "Attach Message"
+msgstr ""
+
 #. interface, name
 #: crates/ui-egui/src/pick_item.rs
 #, fuzzy
@@ -6044,6 +6049,11 @@ msgstr "送信していない下書きは、サーバー上の下書きに移さ
 msgid "Drop Cap"
 msgstr "ドロップ キャップ"
 
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "Drop a message here to attach it"
+msgstr ""
+
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/TaskEditorScreen.kt crates/ui-egui/src/printing.rs crates/ui-egui/src/tasks_view.rs
 #, fuzzy
@@ -6210,6 +6220,11 @@ msgstr "タスクの編集"
 #. android
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/AccountScreens.kt
 msgid "Edit account"
+msgstr ""
+
+#. command label, interface, ribbon
+#: crates/engine/src/cmd/compose.rs crates/ui-egui/src/mail_view.rs crates/ui-egui/src/ribbon.rs
+msgid "Edit as New Message"
 msgstr ""
 
 #. android
@@ -13803,6 +13818,11 @@ msgstr "共有予定表を開く…"
 #, fuzzy
 msgid "Open a mailbox of your organisation that you were given Full Access to, such as a team's, under this account"
 msgstr "フル アクセス権を付与された組織のメールボックス (チームのものなど) を、このアカウントで開く"
+
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Open a message as a new one to write and send"
+msgstr ""
 
 #. ribbon
 #: crates/ui-egui/src/ribbon.rs
@@ -25790,6 +25810,11 @@ msgstr "{date} に到着"
 msgid "at most 200 messages can be forwarded together"
 msgstr "一緒に転送できるメッセージは最大 200 通です"
 
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "at most {n} messages can be attached at once"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/dialogs.rs
 #, fuzzy
@@ -27463,6 +27488,11 @@ msgid "that message is a draft: open it to send it"
 msgstr "そのメッセージは下書きです。送信するには開いてください"
 
 #. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "that message is a draft: open it to write it"
+msgstr ""
+
+#. what a command says
 #: crates/engine/src/cmd/send_later.rs
 #, fuzzy
 msgid "that message is being sent now"
@@ -28082,6 +28112,11 @@ msgstr "メッセージはテキスト形式です。先に HTML 形式に切り
 #, fuzzy
 msgid "the message isn't Encrypted"
 msgstr "メッセージは暗号化されていません"
+
+#. what a command says
+#: crates/engine/src/cmd/attach_item.rs
+msgid "the messages attached together are larger than {mb} MB"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
@@ -29104,9 +29139,19 @@ msgstr "このメッセージはすでに再通知フォルダーにあります
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs
+msgid "this message isn't downloaded: open it once you're online, then edit it as a new message"
+msgstr ""
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
 #, fuzzy
 msgid "this message isn't downloaded: open it once you're online, then send it again"
 msgstr "このメッセージはダウンロードされていません。オンラインのときに一度開いてから、もう一度送信してください"
+
+#. what a command says
+#: crates/engine/src/cmd/compose.rs
+msgid "this message was Encrypted when it was sent, and can't be opened as a new one until MailCraft can decrypt"
+msgstr ""
 
 #. what a command says
 #: crates/engine/src/cmd/compose.rs crates/engine/src/cmd/graph_send.rs
@@ -30585,6 +30630,12 @@ msgstr[0] "{n} 通のメッセージ"
 msgid "{n} message archived"
 msgid_plural "{n} messages archived"
 msgstr[0] "メッセージ {n} 通をアーカイブしました"
+
+#. interface
+#: crates/ui-egui/src/compose.rs
+msgid "{n} message attached"
+msgid_plural "{n} messages attached"
+msgstr[0] ""
 
 #. android, interface
 #: apps/mailcraft-android/app/src/main/kotlin/work/mailcraft/android/MailListScreen.kt crates/ui-egui/src/forms.rs crates/ui-egui/src/lib.rs

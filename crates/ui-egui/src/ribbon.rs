@@ -609,6 +609,8 @@ fn home_mail(app: &MailApp) -> Tab {
                 Item::big("replyAll", "Reply\nAll", "mail.replyAll", no()).at(2, 2).plain(),
                 Item::big("forward", "Forward", "mail.forward", no()).at(2, 2).plain(),
                 Item::small("forwardAsAttachment", "Forward as Attachment", "", "mail.forwardAsAttachment", no()).under("mail.forward"),
+                Item::small("newMail", "Edit as New Message", "Open a message as a new one to write and send", "mail.editAsNew", no())
+                    .under("mail.forward"),
                 Item::small("delete", "Reply and Delete", "", "mail.replyAndDelete", no()).under("mail.reply"),
                 Item::small("open", "View Source", "", "mail.viewSource", no()).under("mail.forward"),
                 Item::small("print", "Print", "", "file.print", no()).under("mail.forward"),

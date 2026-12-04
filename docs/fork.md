@@ -89,6 +89,7 @@ and is kept to look at, and a download that gave up on a message says why and as
 | A **spreadsheet grid** copied from Excel kept as a table, and `insert.table` making one | `crates/model/src/rich.rs` (`PastedTable`), `crates/engine/src/cmd/format.rs` (`insert.table`), `crates/ui-egui/src/writing_tools_tests.rs`, `crates/ui-egui/src/compose/spreadsheet_tests.rs` |
 | A **table cell** selected, typed in, given its sides, and carrying a picture above its text | `crates/model/src/rich/table_text_tests.rs`, `crates/mime-model/src/rich/table_tests.rs`, `crates/ui-egui/src/compose/table.rs` |
 | An **HTML signature** pasted or brought back to rich text keeps its table and its pictures | `crates/engine/src/cmd/signature_tests.rs`, `crates/html` |
+| **A message dragged from the list into the one being written** is attached to it whole as an `.eml` (`compose.attachMessage`, also for several messages at once), and **Edit as New Message** opens any message as a new one to write — its subject, text, pictures, files and recipients, less the owner's own addresses (`mail.editAsNew`) | `crates/engine/src/cmd/attach_item.rs` (`attach_messages`), `crates/engine/src/cmd/attach_message_tests.rs`, `crates/engine/src/cmd/compose.rs` (`edit_as_new`), `crates/engine/src/cmd/edit_as_new_tests.rs`, `crates/ui-egui/src/compose/message_drop_tests.rs`, `crates/ui-egui/src/mail_view/edit_as_new_tests.rs` |
 | A **.pst** import's bodies going to the content folder as it is read, and the mbox import limits being settings | `crates/engine/src/import_pst.rs`, `crates/engine/src/cmd/file.rs` |
 | **A folder moved or renamed in an IMAP account** reaches the server: IMAP `RENAME` moves its mailbox, its mail and everything below it, and the paths the server gives are taken in before its folder list is read | `crates/proto/src/imap/mod.rs` (`rename`), `crates/net/src/push.rs` (`move_mailboxes`, `where_now`), `crates/engine/src/cmd/account.rs` (`folders_to_move`, `place_below`, `note_folder_move`), `crates/engine/src/cmd/folder_move_tests.rs` |
 | **Arch** and **MSI** packages, the latter built on Linux with Docker | `packaging/arch/`, `packaging/windows/docker/` |
@@ -110,6 +111,7 @@ the fork's commits are dropped on the rebase. What is dropped each time:
 | The fork's own printing of a message (gap 15): `file.print` handing the window printable text, and `apps/mailcraft/src/print.rs` and `crates/ui-egui/src/print.rs` putting it on the printer the owner chose | Upstream's #32: `crates/print` (`mailcraft-print`), `file.print` and `file.saveAsPdf` in `crates/engine/src/cmd/file.rs`, `crates/ui-egui/src/printing.rs` and `apps/mailcraft/src/printers.rs`. The `craft-print` dependency and its `deny.toml` exclusions went with it. What the fork keeps on top of it is the classic ribbon's **Print** in the Respond group, which runs upstream's `file.print`. |
 | The fork's #209 D7 Calendars and Contacts window and its Find — the settings pane, the password field before an address is known, the host's search, keeping every home, stopping a closed search at once, the trusted certificate | Upstream's own #1971 D7: `crates/ui-egui/src/dav_settings.rs` and its tests, `crates/net/src/dav_find.rs` and its tests, `crates/ui-egui/src/dav_find.rs`. What the fork keeps on top of it is what upstream doesn't have: adding an account of calendars and address books alone, the status line saying how the last read went, and the search driven by the account's mail exchanger. |
 | "the writer's own message type in its property tests" | Upstream's own `crates/mime` property tests already say the same; the commit was dropped as already upstream. |
+| The fork's own embedding of a pasted signature's pictures: `edit.paste` reading the HTML with `from_html_with_pictures_any` and matching each `<img>` by its web address | Upstream's #2275 `crates/engine/src/cmd/pasted_pictures.rs`, which keeps a picture written into the HTML as a `data:` address. The fork keeps only what is on top of it: the window downloading the addresses the pasted HTML names (only `https`, bounded, in the background) and handing them to `edit.paste` as `pictures`, which `embed_pictures` writes into the HTML as `data:` addresses for upstream's reader to take |
 | `limn-dnd`, the crate the fork used for dragging a file out on Wayland | The fork's own `apps/drag-out/src/wayland.rs` now does it, on the window's own `wl_display`, with the press serial and an icon drawn in code — the thing `limn-dnd` could not do (a drag with no icon is invisible once the pointer leaves the window). |
 
 Everything else the fork carries is still its own: upstream has no CalDAV/CardDAV writes, no
@@ -154,9 +156,12 @@ grep -q 'fn writable_for_new' crates/engine/src/cmd/remote.rs
 grep -q 'pub fn rename' crates/proto/src/imap/mod.rs
 grep -q 'fn move_mailboxes' crates/net/src/push.rs
 grep -q 'fn folders_to_move' crates/engine/src/cmd/account.rs
+grep -q 'fn attach_messages' crates/engine/src/cmd/attach_item.rs
+grep -q 'fn edit_as_new' crates/engine/src/cmd/compose.rs
+grep -q 'fn take_dropped_messages' crates/ui-egui/src/compose.rs
 ls crates/print apps/drag-out packaging/arch packaging/windows/docker
 ls apps/drag-out/src/wayland.rs
-! grep -q 'craft-print' Cargo.lock
+! grep -q '"craft-print"' Cargo.lock
 ```
 
 Then the gates: `cargo xtask mobile` and `cargo xtask ci` (plus `recordPaparazziDebug` when a phone

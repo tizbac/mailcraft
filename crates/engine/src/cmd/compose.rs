@@ -45,6 +45,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .key("Mod+Alt+F")
             .params(FORWARD)
             .selection(needs_forwardable),
+        CommandSpec::new("mail.editAsNew", "Edit as New Message", "Home › Respond", edit_as_new)
+            .pure()
+            .params(r#"{"id"?: number} (default: the selected message) — a message opened as a new one to write and send: its subject, text, pictures and files, and the people it was addressed to, less the owner's own addresses; the original stays as it is, and nothing goes until Send. A draft, a message that isn't downloaded, and one sent Encrypted are refused. A message being written stays open beside it, and its id is answered as `compose` (#286)"#)
+            .selection(needs_message),
         CommandSpec::new("mail.editDraft", "Open Draft", "Mail", edit_draft).pure().params(SOURCE).selection(needs_message),
         CommandSpec::new("mail.resend", "Resend Message", "Home › Actions", resend)
             .pure()
@@ -65,6 +69,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("compose.attachItem", "Attach Item", "Insert › Include", attach_item::attach_item)
             .pure()
             .params(r#"{"id": number} — a message, attached whole as an .eml file (no Bcc, none of the owner's marks)"#)
+            .when_writing(needs_compose),
+        CommandSpec::new("compose.attachMessage", "Attach Message", "Insert › Include", attach_item::attach_messages)
+            .pure()
+            .params(r#"{"id": number} | {"ids": [number]} (default: the selected messages) — messages attached whole as .eml files, as Attach Item and Forward as Attachment attach one: at most 20 at a time, 64 MB together"#)
             .when_writing(needs_compose),
         CommandSpec::new("insert.businessCard", "Contact Card", "Insert › Include", attach_item::business_card)
             .pure()
@@ -133,13 +141,14 @@ pub const REPLACING: [&str; 2] = ["file.new", "file.open"];
 
 /// The commands that open another message beside the one being written (#286). Run by the
 /// owner, the one put aside is saved to Drafts first when it has changes ([`saves_first`]).
-pub const STARTING: [&str; 15] = [
+pub const STARTING: [&str; 16] = [
     "mail.new",
     "mail.reply",
     "mail.replyAll",
     "mail.replyAndDelete",
     "mail.forward",
     "mail.forwardAsAttachment",
+    "mail.editAsNew",
     "mail.editDraft",
     "mail.resend",
     "compose.undoSend",
@@ -1052,6 +1061,9 @@ mod attach_item_tests;
 #[cfg(test)]
 #[path = "check_names_tests.rs"]
 mod check_names_tests;
+#[cfg(test)]
+#[path = "edit_as_new_tests.rs"]
+mod edit_as_new_tests;
 
 /// Whether `m` is what is kept of an IMAP message too large to download: its header and, in
 /// place of its text, a note that says so, with the mark `mailcraft-net` gives it. A sender can
@@ -1170,6 +1182,39 @@ fn resend(s: &mut Session, v: &Value) -> CmdResult {
     let compose = s.open_compose(Compose { mode: ComposeMode::New, dirty: true, account, ..c })?;
     s.view.module = crate::Module::Mail;
     Ok(json!({"composing": true, "from": m.id, "compose": compose}))
+}
+
+/// Edit as New Message: any message opened as a new one to write — its subject, text, pictures and
+/// files, and the people it was addressed to, less the owner's own: a message one is writing is
+/// not sent to oneself. The original stays as it is, and nothing goes until Send.
+fn edit_as_new(s: &mut Session, v: &Value) -> CmdResult {
+    let m = source_message(s, v)?;
+    if m.draft {
+        return Err(fail("that message is a draft: open it to write it"));
+    }
+    if super::encrypting::was_encrypted(&m) {
+        return Err(fail("this message was Encrypted when it was sent, and can't be opened as a new one until MailCraft can decrypt"));
+    }
+    if m.unfetched || m.incomplete || not_downloaded(&m) {
+        return Err(fail("this message isn't downloaded: open it once you're online, then edit it as a new message"));
+    }
+    let mut c = reopened(s, &m);
+    c.to = others_of(s, m.account, &m.to);
+    c.cc = others_of(s, m.account, &m.cc);
+    c.bcc = others_of(s, m.account, &m.bcc);
+    // A new message, not a reply to the one it came from: it threads with nothing.
+    c.in_reply_to = String::new();
+    c.references = Vec::new();
+    let account = composing_account(s, c.account);
+    let compose = s.open_compose(Compose { mode: ComposeMode::New, dirty: true, account, ..c })?;
+    s.view.module = crate::Module::Mail;
+    Ok(json!({"composing": true, "from": m.id, "compose": compose}))
+}
+
+/// The addresses of a line that aren't the account's own: its own address, its other sender
+/// addresses, and, for a shared mailbox, the account it is opened through (#1874).
+fn others_of(s: &Session, account: Id, list: &[Address]) -> String {
+    format_list(&list.iter().filter(|a| !answers_as(s, account, &a.email)).cloned().collect::<Vec<_>>())
 }
 
 /// Most addresses on a `Reply-To` line.

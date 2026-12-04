@@ -206,6 +206,8 @@ const SAFE: &[&str] = &[
     "mail.forward",
     "mail.forwardAsAttachment",
     "mail.editDraft",
+    // Any message opened as a new one to write (nothing goes until Send, which is asked about).
+    "mail.editAsNew",
     // A sent message opened again to send (nothing goes until Send, which is asked about).
     "mail.resend",
     // Writing (sending is not).
@@ -228,6 +230,8 @@ const SAFE: &[&str] = &[
     "compose.undoSend",
     "compose.attach",
     "compose.attachItem",
+    // Messages dragged into the one being written, attached whole as .eml files.
+    "compose.attachMessage",
     "insert.businessCard",
     "insert.picture",
     "insert.table",
@@ -3857,6 +3861,7 @@ fn starting_text(s: &Session, id: &str, params: &Value) -> Option<String> {
         "mail.forward" => format!("forward {}", several()),
         "mail.forwardAsAttachment" => format!("forward {} as attachments", several()),
         "mail.editDraft" => format!("open the draft {}", one()),
+        "mail.editAsNew" => format!("open {} as a new message to write and send", one()),
         "mail.resend" => format!("open {} again as a new message to send", one()),
         "compose.undoSend" => "take back the message just sent and open it again to write".to_string(),
         "people.email" => format!("start a new message to the contact {}", contact()),
