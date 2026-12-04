@@ -1,0 +1,1 @@
+| 2026-12-04 | minor | The ribbon can be turned off: `ui.ribbonMode` "menus" draws a classic bar of File, Edit, View, Insert, Format, Tools and Help in its place, holding every command the ribbon's tabs describe |

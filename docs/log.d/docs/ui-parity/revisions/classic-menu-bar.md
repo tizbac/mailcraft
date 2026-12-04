@@ -1,0 +1,1 @@
+| 2026-12-04 | minor | Classic Menus: a third ribbon layout (`ui.ribbonMode` "menus", in View › Layout and File › Options › General) with a bar of File, Edit, View, Insert, Format, Tools and Help holding every command the tabs describe, the controls under a ribbon button as its submenu, and Search commands at the bar's right end |

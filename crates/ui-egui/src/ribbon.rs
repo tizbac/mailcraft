@@ -82,24 +82,28 @@ impl Sizes {
 
 /// How the ribbon lays its commands out (the menu at its right end, View › Layout,
 /// `ui.ribbonMode`): `Simplified`, one row of commands with what doesn't fit behind `…`, which
-/// is what a new installation starts with; or `Classic`, three rows in groups with their names.
+/// is what a new installation starts with; `Classic`, three rows in groups with their names; or
+/// `Menus`, no ribbon at all: a bar of menus in its place, File, Edit, View, Insert, Format, Tools
+/// and Help, holding the same commands ([`crate::classic_menus`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum Mode {
     #[default]
     Simplified,
     Classic,
+    Menus,
 }
 
 impl Mode {
     /// In menu order.
-    pub const ALL: [Mode; 2] = [Mode::Classic, Mode::Simplified];
+    pub const ALL: [Mode; 3] = [Mode::Classic, Mode::Simplified, Mode::Menus];
 
     /// The value used in `ui.json` and by the `ui.ribbonMode` command.
     pub fn code(self) -> &'static str {
         match self {
             Mode::Simplified => "simplified",
             Mode::Classic => "classic",
+            Mode::Menus => "menus",
         }
     }
 
@@ -112,6 +116,7 @@ impl Mode {
         match self {
             Mode::Simplified => "Simplified Ribbon",
             Mode::Classic => "Classic Ribbon",
+            Mode::Menus => "Classic Menus",
         }
     }
 }
@@ -456,7 +461,7 @@ impl Item {
     }
 
     /// The label on one line, in the interface language.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         tl!(self.label).replace("-\n", "-").replace("/\n", "/").replace('\n', " ")
     }
 
@@ -2857,6 +2862,11 @@ fn classic(app: &mut MailApp, ui: &mut Ui, t: &Tokens, tab: &Tab, available: f32
 
 pub fn show(app: &mut MailApp, ui: &mut Ui) {
     crate::attachment_preview::follow_message(app, 0, crate::attachment_preview::pane_message(app));
+    // With the ribbon off, the menus take its place entirely: no tabs, no band.
+    if app.ui.ribbon_mode == Mode::Menus {
+        crate::classic_menus::show(app, ui);
+        return;
+    }
     let tabs = tabs(app);
     if !tabs.contains(&app.ui.tab.as_str()) {
         app.ui.tab = "Home".into();
@@ -2878,6 +2888,10 @@ pub fn show(app: &mut MailApp, ui: &mut Ui) {
 
 pub(crate) fn show_attachment_window(app: &mut MailApp, ui: &mut Ui, window: u64, message: mailcraft_model::Id) -> bool {
     let Some(index) = crate::attachment_preview::target(app, window, message) else { return false };
+    if app.ui.ribbon_mode == Mode::Menus {
+        crate::classic_menus::show_for(app, ui, &["Attachments"]);
+        return true;
+    }
     if strip(app, ui, &["Message", "Attachments"], "Attachments", egui::Id::unique(("attachment-tabs", window)))
         .is_some_and(|(tab, _)| tab == "Message")
     {
@@ -2894,6 +2908,10 @@ pub(crate) fn show_attachment_window(app: &mut MailApp, ui: &mut Ui, window: u64
 /// window's message, which is the current one while the window is laid out.
 pub(crate) fn show_window(app: &mut MailApp, ui: &mut Ui, window: u64, tab: &mut &'static str) {
     let tabs = crate::windows::compose_window::TABS;
+    if app.ui.ribbon_mode == Mode::Menus {
+        crate::classic_menus::show_for(app, ui, &tabs);
+        return;
+    }
     if !tabs.contains(tab) {
         *tab = "Message";
     }
@@ -3002,7 +3020,8 @@ fn band(app: &mut MailApp, ui: &mut Ui, tab: &Tab, id: egui::Id, left_inset: i8)
     // The ribbon is a sheet on the window's own colour, with a gap under it before the panes. The
     // commands have the sheet less its edges and the layout button at its right end.
     let (height, edge) = match mode {
-        Mode::Classic => (CONTENT_H + LABEL_H + 10.0, 4.0),
+        // `Menus` never reaches here: the menu bar takes the ribbon's place before it.
+        Mode::Classic | Mode::Menus => (CONTENT_H + LABEL_H + 10.0, 4.0),
         Mode::Simplified => (sizes.band, (sizes.band - sizes.button) / 2.0),
     };
     let margin = egui::Margin {
@@ -3023,7 +3042,7 @@ fn band(app: &mut MailApp, ui: &mut Ui, tab: &Tab, id: egui::Id, left_inset: i8)
             ui.painter().rect(sheet, t.sheet_radius, t.ribbon, line, egui::StrokeKind::Inside);
             app.hit.add("ribbonBand", 0, sheet);
             match mode {
-                Mode::Classic => {
+                Mode::Classic | Mode::Menus => {
                     egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
@@ -3040,7 +3059,7 @@ fn band(app: &mut MailApp, ui: &mut Ui, tab: &Tab, id: egui::Id, left_inset: i8)
             // The layout button, at the right end of the sheet (at its foot in the classic layout).
             let side = MODE_W - 4.0;
             let centre = match mode {
-                Mode::Classic => pos2(sheet.max.x - 4.0 - side / 2.0, sheet.max.y - 4.0 - side / 2.0),
+                Mode::Classic | Mode::Menus => pos2(sheet.max.x - 4.0 - side / 2.0, sheet.max.y - 4.0 - side / 2.0),
                 Mode::Simplified => pos2(sheet.max.x - 4.0 - side / 2.0, sheet.center().y),
             };
             let rect = Rect::from_center_size(centre, vec2(side, side));

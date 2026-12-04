@@ -91,6 +91,7 @@ and is kept to look at, and a download that gave up on a message says why and as
 | An **HTML signature** pasted or brought back to rich text keeps its table and its pictures | `crates/engine/src/cmd/signature_tests.rs`, `crates/html` |
 | **A message dragged from the list into the one being written** is attached to it whole as an `.eml` (`compose.attachMessage`, also for several messages at once), and **Edit as New Message** opens any message as a new one to write — its subject, text, pictures, files and recipients, less the owner's own addresses (`mail.editAsNew`) | `crates/engine/src/cmd/attach_item.rs` (`attach_messages`), `crates/engine/src/cmd/attach_message_tests.rs`, `crates/engine/src/cmd/compose.rs` (`edit_as_new`), `crates/engine/src/cmd/edit_as_new_tests.rs`, `crates/ui-egui/src/compose/message_drop_tests.rs`, `crates/ui-egui/src/mail_view/edit_as_new_tests.rs` |
 | A **.pst** import's bodies going to the content folder as it is read, and the mbox import limits being settings | `crates/engine/src/import_pst.rs`, `crates/engine/src/cmd/file.rs` |
+| **The ribbon turned off**: `ui.ribbonMode` `"menus"` (View › Layout, or File › Options › General) puts a classic bar of File, Edit, View, Insert, Format, Tools and Help where the tabs and their band were, holding every command the ribbon's tabs describe, each group a section of a menu and the controls under a button its submenu | `crates/ui-egui/src/classic_menus.rs`, `crates/ui-egui/src/classic_menus_tests.rs` |
 | **A folder moved or renamed in an IMAP account** reaches the server: IMAP `RENAME` moves its mailbox, its mail and everything below it, and the paths the server gives are taken in before its folder list is read | `crates/proto/src/imap/mod.rs` (`rename`), `crates/net/src/push.rs` (`move_mailboxes`, `where_now`), `crates/engine/src/cmd/account.rs` (`folders_to_move`, `place_below`, `note_folder_move`), `crates/engine/src/cmd/folder_move_tests.rs` |
 | **Arch** and **MSI** packages, the latter built on Linux with Docker | `packaging/arch/`, `packaging/windows/docker/` |
 
@@ -159,6 +160,7 @@ grep -q 'fn folders_to_move' crates/engine/src/cmd/account.rs
 grep -q 'fn attach_messages' crates/engine/src/cmd/attach_item.rs
 grep -q 'fn edit_as_new' crates/engine/src/cmd/compose.rs
 grep -q 'fn take_dropped_messages' crates/ui-egui/src/compose.rs
+grep -q 'pub const MENUS' crates/ui-egui/src/classic_menus.rs
 ls crates/print apps/drag-out packaging/arch packaging/windows/docker
 ls apps/drag-out/src/wayland.rs
 ! grep -q '"craft-print"' Cargo.lock

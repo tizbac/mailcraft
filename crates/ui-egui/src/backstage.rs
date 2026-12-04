@@ -1051,6 +1051,12 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         "Use system setting follows Animation effects in Windows' settings. Where MailCraft can't read the system's setting yet, animations play until you choose Never play."
     );
     choice_row(app, ui, tl!("Animations"), hover, pick, |m| (m.label(), m.code()));
+    // The ribbon's layout, which the ribbon's own Layout menu offers too (#2447).
+    let pick = Choice { id: "opt_ribbon", hit: "optionRibbon", command: "ui.ribbonMode", all: &crate::ribbon::Mode::ALL, cur: app.ui.ribbon_mode };
+    let hover = tl!(
+        "How the commands along the top of the window are laid out: one row, three rows in named groups, or no ribbon at all and a bar of menus in its place — File, Edit, View, Insert, Format, Tools and Help."
+    );
+    choice_row(app, ui, tl!("Ribbon"), hover, pick, |m| (m.label(), m.code()));
     let mut strong = app.ui.high_contrast;
     if ui.checkbox(&mut strong, tl!("High contrast")).on_hover_text(tl!("Stronger text and edges, in the light or the dark theme.")).changed() {
         let _ = app.run("ui.highContrast", json!({"on": strong}));

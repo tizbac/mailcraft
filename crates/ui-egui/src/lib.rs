@@ -92,6 +92,9 @@ pub mod check_names;
 #[cfg(test)]
 mod check_names_tests;
 pub mod chrome;
+pub mod classic_menus;
+#[cfg(test)]
+mod classic_menus_tests;
 mod clicks;
 #[cfg(test)]
 mod clicks_tests;
@@ -1376,9 +1379,14 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         r#"{"name": string (signature; or "account": number for its default)} — desktop owner only; opens the system file picker"#,
     ),
     ("ui.tab", "Show Ribbon Tab", "Ribbon", r#"{"tab": "Home"|"Send / Receive"|"Folder"|"View"|"Help"}"#),
-    ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"about"}"#),
+    ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"signatures"|"about"}"#),
     ("ui.collapseRibbon", "Collapse the Ribbon", "Ribbon", r#"{"value"?: bool}"#),
-    ("ui.ribbonMode", "Ribbon Layout", "View › Layout", r#"{"value": "simplified"|"classic"}"#),
+    (
+        "ui.ribbonMode",
+        "Ribbon Layout",
+        "View › Layout",
+        r#"{"value": "simplified"|"classic"|"menus"} — "menus" turns the ribbon off and puts a bar of classic menus in its place"#,
+    ),
     (
         "ui.dialog",
         "Open Dialog",
@@ -3425,7 +3433,7 @@ impl MailApp {
                     self.ui.ribbon_mode = mode;
                     Ok(json!({"value": mode.code()}))
                 }
-                None => Err("`value` is simplified or classic".into()),
+                None => Err("`value` is simplified, classic or menus".into()),
             },
             "ui.dialog" => {
                 let Some(name) = s("name") else { return Some(Err("missing `name`".into())) };
