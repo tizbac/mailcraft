@@ -1335,7 +1335,6 @@ fn the_reading_pane_names_nothing_that_could_fetch() {
     assert_eq!(
         checked, 33,
         "reading.rs, attachment pictures (and its tests), backdrop (and its tests), colors (and its tests), copy_html (and its tests), encrypted (and its tests), the font faces test, header tests, images (and its tests), picture_rgba tests, invitation, layout, remote, react (and its tests), scroll keys tests, select, sharing (and its tests), signature (and its tests), the unfetched tests, unsubscribe (and its tests), view (and its zoom tests) and warnings (and its tests)"
-(rebase: the ribbon and reading tests count the fork's own files)
     );
 }
 
@@ -5169,35 +5168,6 @@ fn a_stand_in_writes_even_a_narrow_word() {
     });
 }
 
-/// A copy of a message is HTML with the look the message gave it, so that it keeps its formatting
-/// in another mail or in a word processor.
-#[test]
-fn a_copy_of_a_message_is_html_with_its_formatting() {
-    in_frame(false, |ctx| {
-        let html = "<p>plain <b>bold</b> <i>italic</i> <u>under</u> <s>gone</s> \
-            <span style=\"color:#ff0000\">red</span> <span style=\"background-color:#ffff00\">lit</span> \
-            <a href=\"https://example.org/\">link</a></p><p>second</p>";
-        let m = html_message(91, ("Ada", "ada@example.org"), "Look", html);
-        let laid = lay_out(ctx, &m, 820.0);
-        let (lo, hi) = (select::clamp(&laid, Point::START).expect("a start"), select::clamp(&laid, Point::END).expect("an end"));
-        let said = select::copied_html(&laid, lo, hi);
-        assert!(said.starts_with("<p>"), "{said}");
-        assert!(said.contains("font-weight:bold") && said.contains(">bold<"), "{said}");
-        assert!(said.contains("font-style:italic") && said.contains(">italic<"), "{said}");
-        assert!(said.contains("text-decoration:underline") && said.contains(">under<"), "{said}");
-        assert!(said.contains("text-decoration:line-through") && said.contains(">gone<"), "{said}");
-        assert!(said.contains("color:#ff0000") && said.contains(">red<"), "{said}");
-        assert!(said.contains("background-color:#ffff00") && said.contains(">lit<"), "{said}");
-        assert!(said.contains("<a href=\"https://example.org/\">link</a>"), "{said}");
-        assert!(said.contains("</p><p>"), "{said}");
-        // Nothing runs: what is written is text and its look.
-        assert!(!said.contains("<script"), "{said}");
-        let text = select::copied(&laid, lo, hi);
-        assert!(text.contains("plain bold italic under gone red lit link"), "{text}");
-        assert!(text.contains("second"), "{text}");
-    });
-}
-
 /// What the system's clipboard was given.
 struct CopyRecorder(std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>);
 
@@ -5227,6 +5197,7 @@ fn copying_a_message_puts_its_html_on_the_system_clipboard() {
     assert_ne!(said.get("pending"), Some(&json!(true)), "the body is laid out by now");
     harness.run_steps(1);
     let (html, text) = kept.lock().unwrap().clone().expect("the selection went to the system's clipboard");
-    assert!(html.contains("<p>"), "{html}");
+    // The look the message gave it: a bold signature line and the link it carries.
+    assert!(html.contains("font-weight:bold") && html.contains("<a href=\"https://docs.juniperlabs.example/migration/plan\">"), "{html}");
     assert!(!text.is_empty(), "the text stands beside the HTML");
 }

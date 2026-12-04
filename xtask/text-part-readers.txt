@@ -27,7 +27,6 @@ crates/mime/src/write.rs 8  # writing a message out whole (send, save, export)
 crates/mime-model/src/lib.rs 5  # the mailbox's message to and from mime's, as it is; mime's message taken apart
 crates/ews/src/standin_write.rs 2  # the EWS stand-in server's own XML (a test server)
 crates/ews/src/directory.rs 3  # an EWS calendar item's Body element (an XML node, not a mail Message): the appointment's notes as plain text, and whether they were cut
-crates/engine/src/import_pst.rs 1  # size of what was imported
 crates/engine/src/import_pst.rs 5  # size of what was imported; an item's body text as the file has it
 crates/engine/src/import_pst/item.rs 2  # import: hashing a copy, an empty body
 crates/engine/src/cmd/account.rs 2  # bytes in memory; the note an Encrypted Sent copy is given as its text (#30 part 7)
@@ -71,6 +70,7 @@ crates/engine/src/undo.rs 1  # undo puts a body back whole
 crates/html/src/text.rs 1  # a quote piece's own text (not a message's)
 crates/mime/src/message.rs 2  # the type itself; the field's type
 crates/mobile/src/platform.rs 1  # a notification's body (not a message's)
+crates/mobile/src/dav_contacts.rs 1  # a CardDAV answer's HTTP body (not a message's)
 crates/model/src/search.rs 3  # inline test; a search term's body
 crates/model/src/signature.rs 6  # a signature's rich body; a signature's own body; a signature's text hashed and compared
 crates/net/src/graph/rules.rs 6  # a Graph rule's request body; a request's body; replies read; a rule's change as sent, echoed back

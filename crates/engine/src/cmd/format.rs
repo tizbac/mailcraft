@@ -723,6 +723,13 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
     if html.is_none() && text.is_none() {
         return Err(bad("`html`, `spreadsheet` or `text` (string) is required"));
     }
+    // A signature's pictures, brought in by the window before this (the engine asks no server):
+    // each is written into the HTML as its own bytes where its address stood, so it comes along
+    // with the text as a picture of the signature's own and nothing fetches it later.
+    let html = match (html, v.get("pictures").and_then(Value::as_array)) {
+        (Some(html), Some(pictures)) if !pictures.is_empty() => Some(embed_pictures(&html, pictures)),
+        (html, _) => html,
+    };
     let too_much = || fail("that is too much to paste into one message");
     // Into a plain-text message, the text when it comes to something: the HTML's text can differ
     // from it (a link's words, where the text is its address).
@@ -743,15 +750,17 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
         _ if own.is_some() => None,
         Some(html) if html.len() > MAX_PASTE => return Err(too_much()),
         Some(html) => {
-            let with_pictures = if plain { None } else { super::pasted_pictures::take(html) };
+            let with_pictures = if plain { None } else { super::pasted_pictures::take(&html) };
             let rich = if let Some(found) = &with_pictures {
                 let (rich, kept) = super::pasted_pictures::read(s, found)?;
                 kept_pictures = kept;
                 rich
-            } else if !plain && s.signature_edit.is_none() {
-                mailcraft_mime_model::rich::from_html_for_compose(html)
+            } else if !plain {
+                // A table the HTML holds stays an object to type in, in a message and in a
+                // signature alike (the cells of a pasted signature are the owner's to edit).
+                mailcraft_mime_model::rich::from_html_for_compose(&html)
             } else {
-                mailcraft_mime_model::rich::from_html_with_pictures_any(&html, &mut |img| by_url.get(&img.cid).copied())
+                mailcraft_mime_model::rich::from_html(&html)
             };
             Some(if plain { RichText::from_plain(&rich.text()) } else { rich }).filter(|rich| !rich.is_empty())
         }
@@ -778,7 +787,36 @@ fn paste(s: &mut Session, v: &Value) -> CmdResult {
     Ok(out)
 }
 
-/// Text with no HTML beside it: a spreadsheet's Copy — rows of lines, the cells of a row between
+/// The most pictures a paste can carry in this way.
+const MAX_PASTED_PICTURES: usize = 20;
+
+/// The HTML of a paste with each picture the window brought in (`{"url": …, "data": base64}`)
+/// written into it as its own bytes at the address it came from, so that `pasted_pictures` takes
+/// it as the signature's own. One that isn't a picture, or whose bytes would take the paste over
+/// its cap, is left as it was: it is left out of the text and said. Nothing is fetched here.
+fn embed_pictures(html: &str, pictures: &[Value]) -> String {
+    let mut out = html.to_string();
+    for pic in pictures.iter().take(MAX_PASTED_PICTURES) {
+        let (Some(url), Some(data)) = (p::str(pic, "url"), p::str(pic, "data")) else { continue };
+        let Ok(bytes) = super::base64_decode(data) else { continue };
+        let Some(mime) = mailcraft_model::pictures::picture_mime(&bytes) else { continue };
+        let src = format!("data:{mime};base64,{}", mailcraft_charset::base64::STANDARD.encode(&bytes));
+        // The address as it stands in the HTML, in either kind of quote. A picture named twice
+        // is one picture: only the first place it is written is taken.
+        for quote in ['"', '\''] {
+            let at = format!("src={quote}{url}{quote}");
+            if let Some(found) = out.find(&at) {
+                if out.len() + src.len() > MAX_PASTE + at.len() {
+                    break;
+                }
+                out.replace_range(found..found + at.len(), &format!("src={quote}{src}{quote}"));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// tabs — becomes a table in an HTML message, so the grid the owner copied stays a grid. Anything
 /// else, and anything into plain text or a signature, is the text as it came.
 fn pasted_text(text: &str, plain: bool, signature: bool) -> RichText {

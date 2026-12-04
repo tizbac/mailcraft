@@ -224,9 +224,6 @@ pub struct TextItem {
     /// the text's own, so that no picture can hide it (GHSA-xh67-66vf-wmp6: what the pane shows is
     /// what everyone else reads).
     pub halo: Option<Color32>,
-    /// The spans it was made of, with the look and the colours the message gave them (the job's
-    /// are the ones this window shows them in: a copy keeps the sender's).
-    pub spans: Arc<[Span]>,
 }
 
 /// A linked span and the ink used to underline it.
@@ -931,7 +928,6 @@ fn text_from(cx: &mut Cx<'_>, block: &Block, x: f32, y: f32, width: f32, paper: 
             lead,
             spans: Arc::from(piece.as_slice()),
             halo,
-(tables: select and format a cell's text, and copy a message with its look)
         };
         cx.push_seg(Rect::from_min_size(pos2(x, y), vec2(width, height)), ItemKind::Text(item));
         cx.work += chars;
@@ -1011,7 +1007,6 @@ fn list_marker(cx: &mut Cx<'_>, marker: &Marker, depth: u8, y: f32, side: Hang, 
         lead: String::new(),
         spans: Arc::from(Vec::<Span>::new()),
         halo,
-(tables: select and format a cell's text, and copy a message with its look)
     };
     cx.push(rect, ItemKind::Text(number));
 }
