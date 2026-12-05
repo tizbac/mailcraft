@@ -175,7 +175,7 @@ fn the_mail_row_is_in_order() {
     let buttons = row(&tab);
     let keys: Vec<&str> = buttons.iter().map(|b| b.item.key).collect();
     assert_eq!(
-        keys.iter().take(12).copied().collect::<Vec<_>>(),
+        keys.iter().take(13).copied().collect::<Vec<_>>(),
         [
             "mail.new",
             "mail.delete",
@@ -184,6 +184,7 @@ fn the_mail_row_is_in_order() {
             "mail.reply",
             "mail.replyAll",
             "mail.forward",
+            "file.print",
             "mail.toggleRead",
             "categorize",
             "followUp",
@@ -191,8 +192,8 @@ fn the_mail_row_is_in_order() {
             "filter"
         ]
     );
-    let sections: Vec<u8> = buttons.iter().take(12).map(|b| b.item.section).collect();
-    assert_eq!(sections, [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4]);
+    let sections: Vec<u8> = buttons.iter().take(13).map(|b| b.item.section).collect();
+    assert_eq!(sections, [0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4]);
     let button = |key: &str| buttons.iter().find(|b| b.item.key == key).unwrap();
     // New Email and Delete run their command and open a menu; Move only opens one; Archive only runs.
     assert!(button("mail.new").is_split() && button("mail.new").drops.iter().map(|d| d.key).eq(["newItems"]));
@@ -792,4 +793,19 @@ fn folder_search_arrows_move_and_escape_clears() {
     assert!(h.query_by_label_contains("Drafts").is_none());
     press(&mut h, egui::Key::Escape);
     assert!(h.query_by_label_contains("Drafts").is_some());
+}
+
+/// Printing what is in front is a main thing to do with a message: the row holds a button of its
+/// own for it, beside the replies, and Forward's `▾` no longer keeps it as an entry.
+#[test]
+fn print_stands_in_the_row_of_its_own_and_not_under_forward() {
+    let a = app();
+    let tab = describe(&a);
+    let buttons = row(&tab);
+    let print = buttons.iter().find(|b| b.item.key == "file.print").expect("Print is a button of the row");
+    assert!(print.item.under.is_none(), "Print is not an entry under another button");
+    assert!(buttons.iter().all(|b| b.drops.iter().all(|d| d.key != "file.print")), "nor under a `▾`");
+    let item = tab.items().find(|item| item.key == "file.print").unwrap();
+    assert_eq!(item.command, Some(("file.print", json!({}))));
+    assert!(item.under.is_none(), "the classic ribbon has it as a control of its own too");
 }

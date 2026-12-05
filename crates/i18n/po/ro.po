@@ -14941,6 +14941,11 @@ msgstr "Imprimare color"
 msgid "Print on both sides"
 msgstr "Imprimare pe ambele fețe"
 
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Print this message"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/printing.rs
 #, fuzzy

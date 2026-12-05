@@ -618,7 +618,9 @@ fn home_mail(app: &MailApp) -> Tab {
                     .under("mail.forward"),
                 Item::small("delete", "Reply and Delete", "", "mail.replyAndDelete", no()).under("mail.reply"),
                 Item::small("open", "View Source", "", "mail.viewSource", no()).under("mail.forward"),
-                Item::small("print", "Print", "", "file.print", no()).under("mail.forward"),
+                // Print stands with the replies, not under Forward's `▾`: printing what is in
+                // front is a main thing to do with a message, and it has a button of its own.
+                Item::small("print", "Print", "Print this message", "file.print", no()).at(2, 1).plain(),
                 Item::small("meeting", "Meeting", "Reply with Meeting", "calendar.fromMessage", no()).at(5, 6),
                 Item::small("newContact", "Add Sender", "Add to Contacts", "people.fromMessage", no()).at(5, 7),
             ],

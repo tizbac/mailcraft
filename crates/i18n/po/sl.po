@@ -14968,6 +14968,11 @@ msgstr "Natisni barvno"
 msgid "Print on both sides"
 msgstr "Natisni obojestransko"
 
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Print this message"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/printing.rs
 #, fuzzy

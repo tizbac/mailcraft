@@ -14945,6 +14945,11 @@ msgstr "Drukuj w kolorze"
 msgid "Print on both sides"
 msgstr "Drukuj dwustronnie"
 
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Print this message"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/printing.rs
 #, fuzzy

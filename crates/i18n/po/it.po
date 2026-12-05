@@ -14892,6 +14892,11 @@ msgstr "Stampa a colori"
 msgid "Print on both sides"
 msgstr "Stampa fronte-retro"
 
+#. ribbon
+#: crates/ui-egui/src/ribbon.rs
+msgid "Print this message"
+msgstr ""
+
 #. interface
 #: crates/ui-egui/src/printing.rs
 #, fuzzy
