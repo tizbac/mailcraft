@@ -60,6 +60,117 @@ fn indent_of(p: &Paragraph) -> f32 {
 /// Longest text an input method is shown composing.
 const MAX_PREEDIT: usize = 256;
 
+/// Most pictures one pasted signature asks the window to download.
+const MAX_PASTE_PICTURES: usize = 30;
+
+/// How long a pasted signature waits for its pictures before it goes without the ones still
+/// missing.
+const PASTE_PATIENCE: f32 = 20.0;
+
+/// A paste into a signature whose pictures on the web are still being downloaded: the HTML and
+/// the selection wait until they arrive, and then the paste is made with them. `images` holds a
+/// channel per address.
+pub(crate) struct PendingSignaturePaste {
+    pub signature: String,
+    pub html: String,
+    pub text: String,
+    pub from: usize,
+    pub to: usize,
+    pub images: Vec<(String, std::sync::mpsc::Receiver<Result<Vec<u8>, String>>)>,
+    pub since: f64,
+}
+
+/// The addresses of the pictures an HTML paste names on the web, each once, bounded.
+fn remote_image_urls(html: &str) -> Vec<String> {
+    const MAX_URL: usize = 2_000;
+    const MAX_TAG: usize = 64 * 1024;
+    let lower = html.to_ascii_lowercase();
+    let bytes = html.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0usize;
+    while let Some(start) = lower.get(at..).and_then(|rest| rest.find("<img")).map(|i| at + i) {
+        let after = start.saturating_add(4);
+        let end = bytes
+            .get(after..bytes.len().min(after.saturating_add(MAX_TAG)))
+            .and_then(|window| window.iter().position(|b| *b == b'>'))
+            .map_or(bytes.len(), |i| after.saturating_add(i));
+        let tag = html.get(after..end).unwrap_or_default();
+        // The tag's `src`, in quotes or bare.
+        let lower_tag = tag.to_ascii_lowercase();
+        if let Some(s) = lower_tag.find("src") {
+            let rest = tag.get(s.saturating_add(3)..).unwrap_or_default();
+            let rest = rest.trim_start().strip_prefix('=').map(str::trim_start).unwrap_or_default();
+            let value = match rest.as_bytes().first() {
+                Some(q @ (b'"' | b'\'')) => {
+                    let q = *q;
+                    let body = rest.get(1..).unwrap_or_default();
+                    body.split(|c| c == char::from(q)).next().unwrap_or_default()
+                }
+                _ => rest.split_whitespace().next().unwrap_or_default(),
+            };
+            let value = value.trim();
+            let url = value.get(..MAX_URL).unwrap_or(value);
+            let secure = url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+            let plain = url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"));
+            if (secure || plain) && !out.iter().any(|seen| seen == url) && out.len() < MAX_PASTE_PICTURES {
+                out.push(url.to_string());
+            }
+        }
+        at = end.saturating_add(1);
+        if at >= html.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// Finish a signature paste whose pictures were being downloaded: put the selection back and
+/// paste the HTML with the ones that came. The ones still missing after [`PASTE_PATIENCE`] are
+/// left out, and said.
+fn finish_signature_paste(app: &mut MailApp, ctx: &egui::Context) {
+    let Some(mut pending) = app.signature_paste.take() else { return };
+    let open = app.session.signature_edit.as_ref().map(|e| e.signature.name.clone());
+    if open.as_deref() != Some(pending.signature.as_str()) {
+        return;
+    }
+    let waited = ((crate::now_ms() - pending.since).max(0.0) / 1000.0) as f32;
+    let mut ready = Vec::new();
+    let mut failed = 0usize;
+    let mut still = Vec::new();
+    for (url, answer) in pending.images.drain(..) {
+        match answer.try_recv() {
+            Ok(Ok(bytes)) if !bytes.is_empty() => ready.push((url, bytes)),
+            Ok(Ok(_)) | Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => failed += 1,
+            Err(std::sync::mpsc::TryRecvError::Empty) if waited < PASTE_PATIENCE => still.push((url, answer)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => failed += 1,
+        }
+    }
+    pending.images = still;
+    if !pending.images.is_empty() {
+        app.signature_paste = Some(pending);
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        return;
+    }
+    if app.execute("compose.select", json!({"from": pending.from, "to": pending.to})).is_err() {
+        return;
+    }
+    let pictures: Vec<Value> =
+        ready.iter().map(|(url, bytes)| json!({"url": url, "data": crate::files::base64_lite::encode(bytes), "file": "picture.png"})).collect();
+    let mut params = json!({"html": pending.html, "text": pending.text});
+    if !pictures.is_empty() {
+        params["pictures"] = json!(pictures);
+    }
+    match app.execute("edit.paste", params) {
+        Ok(_) if failed > 0 => app.status(tln!(
+            failed as u64,
+            "A picture couldn't be downloaded and was left out",
+            "{n} pictures couldn't be downloaded and were left out"
+        )),
+        Ok(_) => {}
+        Err(e) => app.status(e),
+    }
+}
+
 /// What a picture is laid out as when egui must be able to break the line before it: a kana
 /// letter, never shown (a picture is laid out as [`OBJECT`] otherwise).
 const BREAKS_BEFORE: char = '\u{30A2}';
@@ -407,7 +518,11 @@ impl Layout {
                 let glued = last.is_some_and(|c| !c.is_whitespace() || c == '\u{A0}');
                 sized.push((r, local, Some(id), size, glued));
             } else if let Some(source) = &run.table {
-                let grid = if plain { table::TableLayout::plain(ctx, source, t, room) } else { table::TableLayout::new(ctx, source, t, room, marks) };
+                let grid = if plain {
+                    table::TableLayout::plain(ctx, source, t, room)
+                } else {
+                    table::TableLayout::new(ctx, source, t, room, marks, pictures)
+                };
                 sized.push((r, local, None, grid.size, true));
                 tables.insert(r, grid);
             }
@@ -588,6 +703,65 @@ impl Layout {
         let p = self.para_at_y(at.y)?;
         let local = pos2(at.x - p.indent(), at.y - p.top);
         p.tables.iter().find(|b| b.rect.contains(local)).map(|b| p.start + b.local)
+    }
+
+    /// The table cell and the character in it under a point of the body: the table's place in
+    /// the text, the row, the cell's place in that row and the character.
+    fn table_caret_at(&self, at: Vec2) -> Option<(usize, usize, usize, usize)> {
+        let p = self.para_at_y(at.y)?;
+        let local = pos2(at.x - p.indent(), at.y - p.top);
+        let b = p.tables.iter().find(|b| b.rect.contains(local))?;
+        let (row, cell, ch) = b.grid.caret_at((local - b.rect.min.to_vec2()).to_vec2())?;
+        Some((p.start + b.local, row, cell, ch))
+    }
+
+    /// Where the caret stands in a table cell, measured from the body's own top left.
+    fn table_caret_rect(&self, place: usize, row: usize, cell: usize, at: usize) -> Option<Rect> {
+        let p = self.para_at(place)?;
+        let local = place.checked_sub(p.start)?;
+        let b = p.tables.iter().find(|b| b.local == local)?;
+        let r = b.grid.caret_rect(row, cell, at)?;
+        Some(r.translate(vec2(p.indent(), p.top) + b.rect.min.to_vec2()))
+    }
+
+    /// The table cell under a point of the body: the table's place in the text, the row and the
+    /// cell's place in that row.
+    fn table_cell_hit(&self, at: Vec2) -> Option<(usize, usize, usize)> {
+        let p = self.para_at_y(at.y)?;
+        let local = pos2(at.x - p.indent(), at.y - p.top);
+        let b = p.tables.iter().find(|b| b.rect.contains(local))?;
+        let (row, cell) = b.grid.cell_at((local - b.rect.min.to_vec2()).to_vec2())?;
+        Some((p.start + b.local, row, cell))
+    }
+
+    /// The character of the cell at `row`, `cell` of the table at `place` nearest to a point of
+    /// the body, kept inside that cell (a drag that leaves it stops at its edge).
+    fn table_caret_in(&self, place: usize, row: usize, cell: usize, at: Vec2) -> Option<usize> {
+        let p = self.para_at(place)?;
+        let local = place.checked_sub(p.start)?;
+        let b = p.tables.iter().find(|b| b.local == local)?;
+        b.grid.caret_at_in(row, cell, at - b.rect.min.to_vec2())
+    }
+
+    /// Where the word around character `at` of a cell begins and ends, and its line's.
+    fn table_cell_word_ends(&self, place: usize, row: usize, cell: usize, at: usize) -> Option<(usize, usize)> {
+        let p = self.para_at(place)?;
+        let local = place.checked_sub(p.start)?;
+        let b = p.tables.iter().find(|b| b.local == local)?;
+        b.grid.cell_word_ends(row, cell, at)
+    }
+
+    fn table_cell_line_ends(&self, place: usize, row: usize, cell: usize, at: usize) -> Option<(usize, usize)> {
+        let text = self.table_cell_text(place, row, cell)?;
+        Some((line_start(&text, at), line_end(&text, at)))
+    }
+
+    /// The text of the cell at `row`, `cell` of the table at `place`.
+    fn table_cell_text(&self, place: usize, row: usize, cell: usize) -> Option<String> {
+        let p = self.para_at(place)?;
+        let local = place.checked_sub(p.start)?;
+        let b = p.tables.iter().find(|b| b.local == local)?;
+        b.grid.cell_text(row, cell)
     }
 
     /// The picture that is the selection, alone: its id and where it is in the body.
@@ -799,7 +973,7 @@ fn class(c: char) -> u8 {
 
 /// The size a picture is shown at, in points (a CSS pixel each), within `room`: the width the
 /// owner gave it or its own, its height in proportion.
-fn size_of(ctx: &egui::Context, p: &Picture, room: f32) -> Vec2 {
+pub(super) fn size_of(ctx: &egui::Context, p: &Picture, room: f32) -> Vec2 {
     let [w, h] = own_size(ctx, p);
     let width = p.width.map_or(w, f32::from).min(room).max(8.0);
     vec2(width, (width * h / w).clamp(4.0, 2000.0))
@@ -971,6 +1145,8 @@ struct State {
     column: Option<f32>,
     /// What the pointer took where it went down, for dragging a selection from there.
     anchor: Option<Anchor<usize>>,
+    /// The cell a drag began in, and the character it began at, for a selection inside it.
+    cell_anchor: Option<(usize, usize, usize, usize)>,
     /// What an input method is composing, not yet typed.
     preedit: String,
     /// A picture's corner being dragged.
@@ -1056,6 +1232,10 @@ pub(crate) fn show(app: &mut MailApp, ui: &mut Ui, min_height: f32, take_focus: 
 /// the editing commands are the signature's then.
 pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height: f32, take_focus: bool) {
     let ctx = ui.ctx().clone();
+    // A paste whose pictures were still coming is made as they are here.
+    if which == Which::Signature {
+        finish_signature_paste(app, &ctx);
+    }
     // Once a frame, as the reading pane does: what the threads brought in is taken in and given
     // to egui, so a font chosen here is drawn in a frame or two.
     crate::fonts::tick(&ctx);
@@ -1087,6 +1267,32 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
         }
     };
     resync(&mut layout, app);
+    // The cell the engine says the owner is typing in is the one the window shows: Insert ›
+    // Table puts the caret in the first one, a script can through `table.cellEdit`, and one of
+    // another message (or of a signature) is not this text's.
+    let mine = match which {
+        Which::Message => app.session.compose.is_some() && app.session.signature_edit.is_none(),
+        Which::Signature => app.session.signature_edit.is_some(),
+    };
+    if mine {
+        match app.session.table_edit() {
+            Some((from, row, cell, at)) => {
+                app.ui.table_caret = Some((from, row, cell, at));
+                app.ui.table_cell = Some((from, row, cell));
+                if app.session.table_selection().is_none() {
+                    app.ui.table_anchor = None;
+                }
+            }
+            // (A caret whose message was closed, or whose signature is no longer open, goes with
+            // it. One whose click the engine didn't take stays: typing enters the cell again.)
+            None if app.session.table_edit_stale() => {
+                app.ui.table_caret = None;
+                app.ui.table_anchor = None;
+                app.ui.table_cell = None;
+            }
+            None => {}
+        }
+    }
 
     let (rect, _) = ui.allocate_exact_size(vec2(width, layout.height.max(min_height)), Sense::hover());
     let resp = ui.interact(rect, id, if editable { Sense::click_and_drag() } else { Sense::hover() });
@@ -1199,7 +1405,68 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
         let at = layout.hit(pointer - origin);
         let on = layout.char_under(pointer - origin).unwrap_or(at);
         let (pressed, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers.shift));
-        let object = if pressed && !shift {
+        let mut cell_click = None;
+        if pressed {
+            // The cell a click lands in, and where the caret stands in it; a click anywhere else
+            // leaves the cell.
+            match layout.table_cell_hit(pointer - origin) {
+                Some((place, row, cell)) => {
+                    let at = layout
+                        .table_caret_at(pointer - origin)
+                        .filter(|(there, r, c, _)| (*there, *r, *c) == (place, row, cell))
+                        .map_or(0, |(_, _, _, at)| at);
+                    cell_click = Some(place);
+                    st.preedit.clear();
+                    app.ui.table_cell = Some((place, row, cell));
+                    // A double click takes the word and a triple click the line, as in the text.
+                    let (from_at, to_at) = match unit {
+                        Unit::Char => (at, at),
+                        Unit::Word => layout.table_cell_word_ends(place, row, cell, at).unwrap_or((at, at)),
+                        Unit::Paragraph => layout.table_cell_line_ends(place, row, cell, at).unwrap_or((at, at)),
+                    };
+                    // Shift and a click selects from where the selection began, as in the text.
+                    let anchor = if shift {
+                        app.ui
+                            .table_anchor
+                            .filter(|(there, r, c, _)| (*there, *r, *c) == (place, row, cell))
+                            .map_or(from_at, |(_, _, _, anchor)| anchor)
+                    } else {
+                        from_at
+                    };
+                    let head = if shift { at } else { to_at };
+                    let command = if anchor != head { "table.cellSelect" } else { "table.cellEdit" };
+                    let params = if command == "table.cellSelect" {
+                        json!({"from": place, "row": row, "cell": cell, "anchor": anchor, "at": head})
+                    } else {
+                        json!({"from": place, "row": row, "cell": cell, "at": head})
+                    };
+                    app.ui.table_caret = Some((place, row, cell, head));
+                    app.ui.table_anchor = Some((place, row, cell, anchor));
+                    st.cell_anchor = Some((place, row, cell, anchor));
+                    if let Err(e) = app.execute(command, params) {
+                        app.status(e);
+                    }
+                }
+                None => {
+                    app.ui.table_cell = None;
+                    app.ui.table_caret = None;
+                    app.ui.table_anchor = None;
+                    st.cell_anchor = None;
+                    let _ = app.run("table.cellLeave", json!({}));
+                }
+            }
+        }
+        // A drag that began in a cell selects inside that cell, from where it began.
+        if resp.dragged()
+            && let Some((place, row, cell, anchor)) = st.cell_anchor
+            && let Some(at) = layout.table_caret_in(place, row, cell, pointer - origin)
+        {
+            if let Ok(answer) = app.execute("table.cellSelect", json!({"from": place, "row": row, "cell": cell, "anchor": anchor, "at": at})) {
+                focus_cell(app, &answer);
+            }
+            resync(&mut layout, app);
+        }
+        let object = if pressed && !shift && cell_click.is_none() {
             layout.picture_hit(pointer - origin).map(|(place, _, _)| place).or_else(|| layout.table_hit(pointer - origin))
         } else {
             None
@@ -1213,6 +1480,12 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
             st.anchor = None;
             resp.request_focus();
             select(place, place + 1)
+        } else if let Some(place) = cell_click {
+            // (The table itself is not selected: the cell has the caret, and a frame around the
+            // whole table would be a second caret beside it.)
+            st.anchor = None;
+            resp.request_focus();
+            select(place, place)
         // A press let go of in the same frame (a tap on a touchpad) is a press all the same.
         } else if pressed && (resp.is_pointer_button_down_on() || resp.clicked()) {
             let anchor = if shift { Anchor::new(Unit::Char, (sel.anchor, sel.anchor)) } else { Anchor::new(unit, under(unit)) };
@@ -1220,7 +1493,7 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
             resp.request_focus();
             let (a, b) = anchor.reach(under(anchor.unit));
             select(a, b)
-        } else if resp.dragged() {
+        } else if resp.dragged() && st.cell_anchor.is_none() {
             reveal = true;
             st.anchor.map(|a| a.reach(under(a.unit))).filter(|ends| *ends != (sel.anchor, sel.head)).and_then(|(a, b)| select(a, b))
         } else {
@@ -1342,6 +1615,116 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
         let page = ui.clip_rect().height().max(40.0) - 20.0;
         for event in ui.input(|i| i.events.clone()) {
             resync(&mut layout, app);
+            // While the owner types in a table cell, the events go to that cell.
+            if let Some((from, row, cell, at)) = app.ui.table_caret
+                && let Event::Key { key, pressed: true, modifiers, .. } = &event
+            {
+                let anchor =
+                    app.ui.table_anchor.filter(|(there, r, c, _)| (*there, *r, *c) == (from, row, cell)).map_or(at, |(_, _, _, anchor)| anchor);
+                let extend = modifiers.shift;
+                if *key == Key::A && modifiers.command {
+                    if let Ok(answer) = app.execute("table.cellSelectAll", json!({})) {
+                        focus_cell(app, &answer);
+                    }
+                    resync(&mut layout, app);
+                    continue;
+                }
+                // A move inside the cell: by a character, to a line's start or end, or by a word
+                // with Ctrl held. Shift keeps the selection and moves its far end.
+                let text = layout.table_cell_text(from, row, cell).unwrap_or_default();
+                let moved = match key {
+                    Key::ArrowLeft if modifiers.command => Some(word_left(&text, at)),
+                    Key::ArrowRight if modifiers.command => Some(word_right(&text, at)),
+                    Key::ArrowLeft => Some(at.saturating_sub(1)),
+                    Key::ArrowRight => Some(at.saturating_add(1)),
+                    Key::Home => Some(line_start(&text, at)),
+                    Key::End => Some(line_end(&text, at)),
+                    _ => None,
+                };
+                if let Some(new_at) = moved {
+                    let command = if extend { "table.cellSelect" } else { "table.cellEdit" };
+                    let params = if extend {
+                        json!({"from": from, "row": row, "cell": cell, "anchor": anchor, "at": new_at})
+                    } else {
+                        json!({"from": from, "row": row, "cell": cell, "at": new_at})
+                    };
+                    if let Ok(answer) = app.execute(command, params) {
+                        focus_cell(app, &answer);
+                    }
+                    resync(&mut layout, app);
+                    continue;
+                }
+                // (Up and down, and Tab, are not yet moves inside the cell: they must not move
+                // the message's own caret away from it.)
+                if matches!(key, Key::ArrowUp | Key::ArrowDown | Key::Tab) {
+                    continue;
+                }
+            }
+            // Copy and Cut take the cell's selection as HTML and text, as the message's do.
+            if app.ui.table_caret.is_some() && matches!(event, Event::Copy | Event::Cut) {
+                let command = if matches!(event, Event::Cut) { "table.cellCut" } else { "table.cellCopy" };
+                if let Ok(answer) = run_in_cell(app, command, json!({})) {
+                    put_on_clipboard(app, &ctx, &answer);
+                }
+                resync(&mut layout, app);
+                continue;
+            }
+            // An image on the clipboard goes into the cell, above its text.
+            if app.ui.table_caret.is_some() {
+                // A picture copied in a file manager comes as its path.
+                if let Event::Paste(text) = &event
+                    && let Some(path) = picture_path(text)
+                {
+                    if let Err(e) = run_in_cell(app, "table.cellPicture", json!({"path": path})) {
+                        app.status(e);
+                    }
+                    resync(&mut layout, app);
+                    continue;
+                }
+                let png = match &event {
+                    Event::PasteImage(picture) => {
+                        let [width, height] = picture.size;
+                        let fits = width <= crate::MAX_PICTURE_SIDE && height <= crate::MAX_PICTURE_SIDE;
+                        let rgba: Vec<u8> = if fits { picture.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect() } else { Vec::new() };
+                        crate::clipboard_picture_png(width, height, &rgba)
+                    }
+                    Event::Paste(text) => {
+                        let board = app.services.clipboard.as_ref();
+                        // A browser's Copy Image puts an `<img>` of its web address beside the
+                        // picture itself, which would paste as a link and a caption: when the HTML
+                        // is that picture alone, the picture on the clipboard is what goes in.
+                        let html = board.and_then(|board| board.html()).filter(|html| !html.trim().is_empty());
+                        let alone = html.as_deref().is_some_and(pictures_only) && board.is_some_and(|board| board.has_image());
+                        if text.is_empty() || alone { board.and_then(|board| board.image()) } else { None }
+                    }
+                    _ => None,
+                };
+                if let Some(png) = png {
+                    let params = json!({"data": crate::files::base64_lite::encode(&png), "file": "picture.png"});
+                    if let Err(e) = run_in_cell(app, "table.cellPicture", params) {
+                        app.status(e);
+                    }
+                    resync(&mut layout, app);
+                    continue;
+                }
+            }
+            if app.ui.table_caret.is_some()
+                && let Some((command, params)) = cell_event(&event, paste_html(app, &ctx, id, &event))
+            {
+                if command == "table.cellLeave" {
+                    app.ui.table_caret = None;
+                    app.ui.table_anchor = None;
+                }
+                if matches!(&event, Event::Ime(egui::ImeEvent::Commit(_))) {
+                    st.preedit.clear();
+                }
+                match run_in_cell(app, command, params) {
+                    Ok(answer) => focus_cell(app, &answer),
+                    Err(e) => app.status(e),
+                }
+                resync(&mut layout, app);
+                continue;
+            }
             let Some((sel, plain)) = now(app, which) else { break };
             // The clipboard's HTML, when a still frame pasted now may be a GIF to come (`web_gif`).
             let mut gif_html: Option<String> = None;
@@ -1384,17 +1767,20 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
                 // menu read when its Paste was chosen stands for the clipboard (`crate::text_menu`);
                 // its Paste Text Only read no HTML, and the text comes alone.
                 Event::Paste(text) => {
-                    let (html, image) = match crate::text_menu::taken_paste(&ctx, id) {
-                        Some(found) => (found.html, None),
+                    let (html, spreadsheet, image) = match crate::text_menu::taken_paste(&ctx, id) {
+                        Some(found) => (found.html, None, None),
                         None => {
                             let board = app.services.clipboard.as_ref();
                             let html = board.and_then(|b| b.html()).filter(|h| !h.trim().is_empty());
+                            // A spreadsheet copied on Windows may carry only its "XML Spreadsheet"
+                            // data (or its HTML may come to nothing): the engine makes a table of it.
+                            let spreadsheet = html.is_none().then(|| board.and_then(|b| b.spreadsheet())).flatten();
                             // Into the message, a picture only when nothing else is on the clipboard (#547),
                             // or when the HTML is that picture alone: a browser's Copy Image puts an
                             // `<img>` of its web address beside the picture itself, which would paste
                             // as a link and a caption (#1217).
                             let alone = html.as_deref().is_some_and(pictures_only) && board.is_some_and(|b| b.has_image());
-                            let image = (alone || (text.is_empty() && (which == Which::Signature || html.is_none())))
+                            let image = (alone || (text.is_empty() && (which == Which::Signature || (html.is_none() && spreadsheet.is_none()))))
                                 .then(|| board.and_then(|b| b.image().map(|png| ("picture.png".to_string(), png))))
                                 .flatten();
                             // A GIF the HTML names by its web address, beside its still frame (Windows'
@@ -1403,17 +1789,43 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
                             if alone && image.is_some() && which == Which::Message {
                                 gif_html = html.clone();
                             }
-                            (html, image)
+                            (html, spreadsheet, image)
                         }
                     };
-                    match (image, html) {
-                        (Some((file, bytes)), _) => {
+                    // A signature's HTML pictures on the web are downloaded before it is pasted,
+                    // so they are the signature's own and nobody's program fetches them later.
+                    // Until they arrive the paste waits (a frame or two, or
+                    // [`PASTE_PATIENCE`]).
+                    if which == Which::Signature
+                        && image.is_none()
+                        && let Some(html) = html.as_deref()
+                        && let Some(download) = &app.services.pictures
+                    {
+                        let urls = remote_image_urls(html);
+                        if !urls.is_empty() {
+                            let signature = app.session.signature_edit.as_ref().map_or_else(Default::default, |e| e.signature.name.clone());
+                            app.signature_paste = Some(PendingSignaturePaste {
+                                signature,
+                                html: html.to_string(),
+                                text: text.clone(),
+                                from: sel.start(),
+                                to: sel.end(),
+                                images: urls.into_iter().map(|url| (url.clone(), download(url, true))).collect(),
+                                since: crate::now_ms(),
+                            });
+                            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                            continue;
+                        }
+                    }
+                    match (image, html, spreadsheet) {
+                        (Some((file, bytes)), _, _) => {
                             let command = if which == Which::Signature { "signature.picture.add" } else { "insert.picture" };
                             ask(command, json!({"data": crate::files::base64_lite::encode(&bytes), "file": file}))
                         }
-                        (None, Some(html)) => ask("edit.paste", json!({"html": html, "text": text})),
-                        (None, None) if !text.is_empty() => ask("edit.paste", json!({"text": text})),
-                        (None, None) => None,
+                        (None, Some(html), _) => ask("edit.paste", json!({"html": html, "text": text})),
+                        (None, None, Some(xml)) => ask("edit.paste", json!({"spreadsheet": xml, "text": text})),
+                        (None, None, None) if !text.is_empty() => ask("edit.paste", json!({"text": text})),
+                        (None, None, None) => None,
                     }
                 }
                 // A picture alone on the clipboard, as the system hands one over for Ctrl+V: a picture
@@ -1485,6 +1897,9 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
     }
     // Paint what is in view.
     let Some((sel, _)) = now(app, which) else { return };
+    // The caret is the cell's while the owner types in a table, not the message's beside it.
+    let cell_caret =
+        app.ui.table_caret.and_then(|(place, row, cell, at)| layout.table_caret_rect(place, row, cell, at)).map(|r| r.translate(origin.to_vec2()));
     let painter = ui.painter();
     let clip = ui.clip_rect();
     layout.visible = Some(clip);
@@ -1533,7 +1948,38 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
         }
         for table in &p.tables {
             let rect = table.rect.translate(at.to_vec2());
-            table.grid.paint(painter, rect.min, &t, app.ui.show_formatting_marks.then_some(t.blue));
+            let place = p.start + table.local;
+            // The cell being typed in shows its caret and its selection, not the whole cell
+            // tinted: that would hide the text selection behind it.
+            let caret = app.ui.table_caret.filter(|(there, _, _, _)| *there == place).map(|(_, row, cell, at)| (row, cell, at));
+            let selected = app
+                .ui
+                .table_cell
+                .filter(|(there, _, _)| *there == place)
+                .map(|(_, row, cell)| (row, cell))
+                .filter(|cell| Some(*cell) != caret.map(|(row, cell, _)| (row, cell)));
+            let selection = table_selection(app, place);
+            table.grid.paint(painter, rect.min, &t, app.ui.show_formatting_marks.then_some(t.blue), selected, caret, selection);
+            // A cell's picture stands above its text, drawn as the body's pictures are.
+            for (r, id) in table.grid.images(rect.min) {
+                let picture = shown.iter().find(|x| x.id == id);
+                let cache = crate::reading::images::Pictures::of(&ctx);
+                let texture = picture.and_then(|x| cache.lock().ok().map(|mut c| c.texture(&ctx, &x.data, r.size())));
+                match texture {
+                    Some(crate::reading::images::Picture::Ready(tex)) => {
+                        painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    }
+                    Some(crate::reading::images::Picture::Pending) => {
+                        painter.rect_filled(r, 2.0, t.panel);
+                        ctx.request_repaint();
+                    }
+                    _ => {
+                        painter.rect_stroke(r, 2.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                        let alt = picture.map(|x| x.alt.clone()).unwrap_or_default();
+                        painter.with_clip_rect(r).text(r.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, alt, regular(11.0), t.text_dim);
+                    }
+                }
+            }
             let index = p.start + table.local;
             if sel.start() <= index && sel.end() > index {
                 painter.rect_stroke(rect, 0.0, Stroke::new(2.0, fill), egui::StrokeKind::Inside);
@@ -1607,11 +2053,13 @@ pub(crate) fn show_doc(app: &mut MailApp, ui: &mut Ui, which: Which, min_height:
             }
         }
     }
-    let caret = layout.caret(sel.head).translate(origin.to_vec2());
+    let main_caret = layout.caret(sel.head).translate(origin.to_vec2());
+    let caret = cell_caret.unwrap_or(main_caret);
     if focused {
-        if st.preedit.is_empty() {
+        // In a cell the table draws the caret itself; only a composition is drawn here, at it.
+        if cell_caret.is_none() && st.preedit.is_empty() {
             painter.line_segment([caret.center_top(), caret.center_bottom()], Stroke::new(1.5, t.text));
-        } else {
+        } else if !st.preedit.is_empty() {
             // What the input method is composing, over the text at the caret until it is typed.
             let galley = ctx.fonts_mut(|f| f.layout_no_wrap(st.preedit.clone(), regular(BASE_SIZE), t.text));
             let r = Rect::from_min_size(caret.left_top(), galley.size());
@@ -1972,6 +2420,145 @@ mod spreadsheet_tests;
 #[cfg(test)]
 #[path = "formatting_marks_tests.rs"]
 mod formatting_marks_tests;
+
+/// The HTML a paste carries, for a table cell: what a text's menu read when its Paste was chosen
+/// stands for the clipboard, else the clipboard's own HTML. `None` when the event isn't a paste or
+/// there is no HTML.
+fn paste_html(app: &MailApp, ctx: &egui::Context, id: egui::Id, event: &Event) -> Option<String> {
+    if !matches!(event, Event::Paste(_)) {
+        return None;
+    }
+    match crate::text_menu::taken_paste(ctx, id) {
+        Some(found) => found.html,
+        None => app.services.clipboard.as_ref().and_then(|board| board.html()).filter(|html| !html.trim().is_empty()),
+    }
+}
+
+/// The characters selected in the table at `place`, as (row, cell, from, to).
+fn table_selection(app: &MailApp, place: usize) -> Option<(usize, usize, usize, usize)> {
+    let (there, row, cell, at) = app.ui.table_caret?;
+    let (there2, arow, acell, anchor) = app.ui.table_anchor?;
+    if there != place || there2 != place || (row, cell) != (arow, acell) {
+        return None;
+    }
+    let (lo, hi) = (at.min(anchor), at.max(anchor));
+    (lo != hi).then_some((row, cell, lo, hi))
+}
+
+/// Take the caret and the selection a cell command answered into the window's state.
+fn focus_cell(app: &mut MailApp, answer: &Value) {
+    let number = |key: &str| answer.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let (Some(from), Some(row), Some(cell)) = (number("from"), number("row"), number("cell")) else { return };
+    let at = number("at").unwrap_or(0);
+    let anchor = number("anchor").unwrap_or(at);
+    app.ui.table_caret = Some((from, row, cell, at));
+    app.ui.table_anchor = (anchor != at).then_some((from, row, cell, anchor));
+    app.ui.table_cell = Some((from, row, cell));
+}
+
+/// Put what a copy answered on the clipboard as HTML and text, where the host's clipboard takes
+/// HTML, and as text alone where it doesn't.
+fn put_on_clipboard(app: &MailApp, ctx: &egui::Context, answer: &Value) {
+    let text = answer.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
+    let html = answer.get("html").and_then(Value::as_str);
+    let put = match (&app.services.clipboard, html) {
+        (Some(board), Some(html)) => board.put(html, &text),
+        _ => Err(String::new()),
+    };
+    if put.is_err() {
+        ctx.copy_text(text);
+    }
+}
+
+/// Where the line the character `at` is on begins and ends (its break not counted).
+fn line_start(text: &str, at: usize) -> usize {
+    text.chars().take(at).collect::<Vec<_>>().iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text.chars().skip(at).position(|c| c == '\n').map_or(text.chars().count(), |i| at + i)
+}
+
+/// Earlier and later by a word: over a run of spaces and then one of other characters.
+fn word_left(text: &str, at: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = at.min(chars.len());
+    while i > 0 && chars.get(i - 1).is_some_and(|c| c.is_whitespace()) {
+        i -= 1;
+    }
+    while i > 0 && chars.get(i - 1).is_some_and(|c| !c.is_whitespace()) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_right(text: &str, at: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = at.min(chars.len());
+    while i < chars.len() && chars.get(i).is_some_and(|c| !c.is_whitespace()) {
+        i += 1;
+    }
+    while i < chars.len() && chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    i
+}
+
+/// Run a command in the cell the window's caret is in; when the engine no longer has that cell
+/// (the message changed, or the click's was let go of), enter the cell the window shows once more
+/// and try again.
+fn run_in_cell(app: &mut MailApp, command: &str, params: Value) -> Result<Value, String> {
+    match app.execute(command, params.clone()) {
+        Err(_) => match app.ui.table_caret {
+            Some((from, row, cell, at)) => {
+                app.execute("table.cellEdit", json!({"from": from, "row": row, "cell": cell, "at": at})).and_then(|_| app.execute(command, params))
+            }
+            None => Err(tl!("the caret is not in a table cell").to_string()),
+        },
+        ok => ok,
+    }
+}
+
+/// The command an event runs in the table cell the caret is in, if it is one for that cell.
+fn cell_event(event: &Event, html: Option<String>) -> Option<(&'static str, Value)> {
+    match event {
+        Event::Text(text) if !text.is_empty() => Some(("table.cellType", json!({"text": text}))),
+        Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => Some(("table.cellType", json!({"text": text}))),
+        Event::Paste(text) => {
+            let html = html.filter(|html| !html.trim().is_empty());
+            (!text.is_empty() || html.is_some()).then(|| {
+                let params = match html {
+                    Some(html) => json!({"html": html, "text": text}),
+                    None => json!({"text": text}),
+                };
+                ("table.cellPaste", params)
+            })
+        }
+        Event::Key { key: Key::Backspace, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
+            Some(("table.cellErase", json!({})))
+        }
+        Event::Key { key: Key::Delete, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
+            Some(("table.cellErase", json!({"forward": true})))
+        }
+        Event::Key { key: Key::Enter, pressed: true, .. } => Some(("table.cellEnter", json!({}))),
+        Event::Key { key: Key::Escape, pressed: true, .. } => Some(("table.cellLeave", json!({}))),
+        _ => None,
+    }
+}
+
+/// The path of a picture file a paste names, when what is on the clipboard is just that: one
+/// line, an absolute path, and a picture's extension.
+fn picture_path(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\n', '\r']) {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let picture = ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|ext| lower.ends_with(&format!(".{ext}")));
+    let path =
+        text.starts_with('/') || (text.len() > 2 && text.as_bytes().get(1) == Some(&b':') && matches!(text.as_bytes().get(2), Some(b'\\' | b'/')));
+    (picture && path).then_some(text)
+}
 
 /// The HTML is one picture and nothing else that reads (a browser's Copy Image, #1217). A table
 /// or a rule (whose words `Block::text` doesn't hold) or a second picture is more than the one

@@ -8,6 +8,43 @@ yet). This page says what has been seen
 working on servers other than Microsoft's, one at a time, and what has not. Everything here was
 tried with made-up mail on a server running on the same computer; no real mailbox was used.
 
+What is sent from an address is filed in that account's own Sent Items, or in the folder File ›
+Options › Sent Items names for the address; the copy is kept read, or unread when the owner asks
+for that, and none is kept at all when the owner turns that off (`SendOnly`). Where a server files
+its own copy (Microsoft Graph, JMAP), it is set read or unread here when the copy comes down, and
+the change goes up with the next run.
+
+What is changed here goes up before the mail is read: plain marks a hundred to a request (a mark
+put on a large selection is not a request for each message), and Send/Receive Progress says how
+many of them the server has taken on. A change a folder's page holds that can't be taken in leaves
+that folder where it was and is tried again next time; the line names the message by its subject
+when the server sent one. A message is fetched whole in one answer, up to 200 MB of text — the
+ceiling every kind of account has — which the base64 in the envelope makes about a third bigger.
+A message bigger than that is passed over by a batch of fetches rather than stopping it: the
+rest of the batch comes, the reading pane says the message is bigger than the account downloads in
+full and names both sizes, and it is asked for again when the owner opens it. A folder the server
+won't read at all is named in Send/Receive problems, with the server's response code when it gave
+one (`ErrorAccessDenied`, say) or, when it gave none, which way its answer failed: it wasn't a
+document that could be read, it wasn't the answer to the request, it came with an HTTP status the
+service doesn't use, it was lost, or it was larger than MailCraft reads. The other folders are
+read all the same, and the log keeps its place in the run rather than its name. Three folders in a
+row that can't be read end the run there. When an answer couldn't be used, the whole answer as it
+came is written beside the mailbox in `sync-errors/`, owner-only, and the line says
+where: it is what tells a broken server from a proxy's sign-in page in one look. That file may
+hold mail, stays on this computer, and is never sent or put in a log line.
+
+A server that ignores the size asked for and sends more changes in one page gives all of them:
+nothing is dropped, and the folder is never left stuck at a page it can never take in. A real
+Grommunio answer with 49,952 read-state changes in 8.8 MB (149,856 elements) is taken whole; the
+parser's element guard is far above what a 16 MiB answer can carry. A change with no usable id is
+still refused for that folder, since the state it came with would hide it. A message a fetch
+couldn't bring is passed over for the rest of the session, so that it can't hold up the rest:
+raising Download messages in full or Send/Receive asks for it again, and opening it does too. The
+"download x of y" bar counts only what the background can still bring, so it ends. The line says
+why a fetch failed in safe words — the server's code, or that its answer wasn't a document that
+could be read, wasn't the answer to the request, or was lost — and the answer itself is saved in
+`sync-errors/` when it couldn't be used, as a folder's is.
+
 ## Grommunio
 
 **Seen:** Grommunio's own container deployment, Gromox 3.13.33 (October 2026), one domain, three

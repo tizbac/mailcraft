@@ -36,6 +36,9 @@ use crate::clipboard_mime::{HTML_MIMES, IMAGE_MIMES, MAX_HTML_BYTES, MAX_PICTURE
 
 /// The most HTML one paste takes, in bytes (the engine's own limit).
 const MAX_HTML: usize = 4 << 20;
+/// The most "XML Spreadsheet" data one paste takes (the engine's own limit for a paste).
+#[cfg(windows)]
+const MAX_SPREADSHEET: usize = 4 << 20;
 
 /// How long the download of the GIF a clipboard names by its web address goes on, on a thread of
 /// its own while the window runs: a picture of a few megabytes takes a moment, a server that
@@ -175,6 +178,17 @@ impl RichClipboard for Board {
         r
     }
 
+    /// Excel's "XML Spreadsheet" data, when it is on the clipboard: Windows carries it beside
+    /// "HTML Format", and a copy may carry only it. Read through `clipboard-win`, which names the
+    /// registered format; `arboard` reads "HTML Format" alone.
+    #[cfg(windows)]
+    fn spreadsheet(&self) -> Option<String> {
+        use clipboard_win::{formats::RawData, get_clipboard, register_format};
+        let format = register_format("XML Spreadsheet")?;
+        let bytes: Vec<u8> = get_clipboard(RawData(format.get())).ok()?;
+        spreadsheet_text(bytes)
+    }
+
     fn html(&self) -> Option<String> {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(wayland) = &self.wayland {
@@ -287,28 +301,96 @@ fn finish_wayland_write(primary: Result<(), String>, text: &str, fallback: impl 
     }
 }
 
+/// The text of Excel's "XML Spreadsheet" data: UTF-8 as Excel writes it, else UTF-16 with a byte
+/// order mark. Too much for a paste, or no text at all, is none.
+#[cfg(windows)]
+fn spreadsheet_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() > MAX_SPREADSHEET {
+        return None;
+    }
+    let text = match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => {
+            let units: Vec<u16> = rest.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take(MAX_SPREADSHEET / 2).collect();
+            String::from_utf16(&units).ok()?
+        }
+        [0xFE, 0xFF, rest @ ..] => {
+            let units: Vec<u16> = rest.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).take(MAX_SPREADSHEET / 2).collect();
+            String::from_utf16(&units).ok()?
+        }
+        _ => String::from_utf8(bytes).ok()?,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// The HTML to paste out of what the clipboard held: none when it comes to nothing or to more
 /// than the engine takes.
 fn html_of(html: &str) -> Option<String> {
     let html = fragment(html);
-    (!html.trim().is_empty() && html.len() <= MAX_HTML).then(|| html.to_string())
+    (!html.trim().is_empty() && html.len() <= MAX_HTML).then_some(html)
 }
 
 /// The HTML itself out of what a clipboard hands over. Windows' "HTML Format" can come with its
 /// header (`Version:0.9 StartHTML:… <html>… <!--StartFragment-->…<!--EndFragment-->…`): then
 /// what was copied is the fragment between the markers, else everything from the first tag.
-fn fragment(html: &str) -> &str {
+/// The HTML itself out of what a clipboard hands over. Windows' "HTML Format" can come with its
+/// header (`Version:0.9 StartHTML:… <html>… <!--StartFragment-->…<!--EndFragment-->…`): then
+/// what was copied is the fragment between the markers, else everything from the first tag.
+/// `arboard` has already followed the offsets on Windows, so what it hands over is the fragment
+/// alone, with no markers and no `<table>`: a spreadsheet's rows are put back in one (below).
+fn fragment(html: &str) -> String {
     if !html.starts_with("Version:") {
-        return html;
+        return with_table(html);
     }
     const START: &str = "<!--StartFragment-->";
     const END: &str = "<!--EndFragment-->";
-    if let Some(from) = html.find(START).map(|i| i + START.len())
-        && let Some(to) = html.get(from..).and_then(|rest| rest.find(END)).map(|i| from + i)
-    {
-        return html.get(from..to).unwrap_or_default();
+    let Some(start) = html.find(START) else {
+        return with_table(html.find('<').and_then(|i| html.get(i..)).unwrap_or_default());
+    };
+    let from = start + START.len();
+    let Some(to) = html.get(from..).and_then(|rest| rest.find(END)).map(|i| from + i) else {
+        return with_table(html.find('<').and_then(|i| html.get(i..)).unwrap_or_default());
+    };
+    let inner = html.get(from..to).unwrap_or_default();
+    // A spreadsheet's Copy is the one case where the fragment is not a whole thing of its own:
+    // Excel writes the `<table>` tag (and its `<colgroup>`) before `<!--StartFragment-->` and
+    // `</table>` after `<!--EndFragment-->`, so the fragment is a run of loose rows. When that is
+    // what it is, the table the rows sit in is taken in with them, so the paste keeps the grid.
+    if !tagged(inner, "table") && (tagged(inner, "tr") || tagged(inner, "td") || tagged(inner, "th")) {
+        // The last `<table>` opened before the fragment and not closed before it is the one the
+        // rows belong to; its `</table>` is the first one after the fragment. Only a short way
+        // back is looked at: a clipboard's HTML is capped, and the tag sits just before the marker.
+        const LOOKING_BACK: usize = 2_048;
+        let from_back = from.saturating_sub(LOOKING_BACK);
+        if let Some(open) =
+            (from_back..from).rev().find(|&i| tag_at(html, i, "table") && !tagged(html.get(i + 6..from).unwrap_or_default(), "/table"))
+        {
+            let close = (to..html.len()).find(|&i| tag_at(html, i, "/table")).map_or(to, |i| i + 8);
+            return with_table(html.get(open..close).unwrap_or(inner));
+        }
     }
-    html.find('<').and_then(|i| html.get(i..)).unwrap_or_default()
+    with_table(inner)
+}
+
+/// `html` with a `<table>` of its own when it is a run of loose rows (Excel's "HTML Format" as
+/// `arboard` hands it over on Windows: the marker and the `<table>` around the rows are gone).
+fn with_table(html: &str) -> String {
+    if !tagged(html, "table") && (tagged(html, "tr") || tagged(html, "td") || tagged(html, "th")) {
+        format!("<table>{html}</table>")
+    } else {
+        html.to_string()
+    }
+}
+
+/// Whether `haystack` holds a `<name>` tag, in any case.
+fn tagged(haystack: &str, name: &str) -> bool {
+    (0..haystack.len()).any(|i| tag_at(haystack, i, name))
+}
+
+/// Whether `haystack` has a `<name>` tag starting at `at`, in any case.
+fn tag_at(haystack: &str, at: usize, name: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let name = name.as_bytes();
+    bytes.get(at).is_some_and(|b| *b == b'<') && bytes.get(at + 1..at + 1 + name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

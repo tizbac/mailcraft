@@ -70,7 +70,14 @@ Before every commit: `cargo xtask ci` (fmt, clippy -D warnings, tests, assets, s
 - CLI: `mailcraft-cli run --sample --cmd mail.markAllRead --save out.mailcraft`, `mailcraft-cli list out.mailcraft --query "is:flagged"`, `mailcraft-cli commands`, `mailcraft-cli parity`.
 - MCP: `mailcraft-cli mcp` (headless) or `mailcraft-cli mcp --connect 127.0.0.1:7991` (drives the running app). See `docs/mcp.md`.
 - Web: `cd apps/mailcraft-web && trunk serve`, then http://127.0.0.1:8772/?sample.
-- Parallel agents: separate `CARGO_TARGET_DIR` per agent; edit only the crates (or files) you own; format only your own files; delete your target dir when done (disk).
+- Parallel agents: separate `CARGO_TARGET_DIR` per agent; edit only the crates (or files) you own; format only your own files; delete your target dir when done (see [Disk](#disk)).
+
+## Disk
+A build tree is big and only grows: one `cargo xtask ci` in one target dir is **20–30 GB** here (`target/debug` ~27 GB — `incremental` ~12 GB, `build` ~16 GB — plus `wasm32-unknown-unknown` ~8 GB and `release` ~3 GB), and a parallel agent gets a whole tree of its own. Four finished agent trees once held 105 GB.
+- **Look before you build:** `df -h .` and `du -sh target/* | sort -h`. Under ~30 GB free, clean finished work first; a full disk stops the build halfway and leaves it unusable until cleaned.
+- **Reclaiming:** `rm -rf target/debug/incremental` (only rebuild speed is lost — the cheapest first move), `cargo clean` (the whole tree), `cargo clean -p <crate>` (one crate's artifacts), and delete a finished agent's `CARGO_TARGET_DIR` and worktree together. `~/.cargo/registry` is shared and small next to these; leave it.
+- **Don't pay for incremental when you won't rebuild:** `CARGO_INCREMENTAL=0 cargo xtask ci` skips `target/debug/incremental` for a one-shot run (and is what a throwaway check wants); keep incremental on when you are iterating.
+- Never delete another agent's live target dir or a cache you didn't create; delete your own when its work is pushed, and say in the final message that you did.
 
 ## Contributor credits (About window)
 - About ▸ Contributors is compiled into the binary from `contributors/contributors.json` (commit stats; generated, never hand-edit) and `contributors/people.toml` (names people chose for themselves). See `docs/contributors.md`. There is no About ▸ Models: commits and PRs carry no `Co-Authored-By` trailer for an AI; they end with the line `Human-reviewed, AI-assisted, nobody's mailbox harmed.`
@@ -81,6 +88,7 @@ Before every commit: `cargo xtask ci` (fmt, clippy -D warnings, tests, assets, s
 - Maintainers refresh the stats as `docs/contributors.md` › Refreshing says.
 
 ## Roadmap
+**What this fork carries on top of upstream** is listed in [`docs/fork.md`](docs/fork.md) — every rebase onto `upstream/main` keeps that list, and its checklist is walked before pushing.
 **Specs, plans, ADRs and the glossary are private**: they live in `plan/` (gitignored: `plan/spec-*.md`, `plan/plan-*.md`, `plan/adr/`, `plan/CONTEXT.md`) and are never committed, nor quoted in commit messages, PR bodies, issues or release notes beyond a task id. `ROADMAP.md` shows the overall direction; each contributor keeps their own specs privately for clean-room work. Public docs say what MailCraft does, not how the next step will be built.
 
 Progress docs: two roadmap documents, `ROADMAP.md` (the direction: stage, headline numbers and how they are estimated, the assessment by area, the beta checklist and the steps to beta, after beta, the browser build, progress log) and `docs/gaps.md` (the ranked list of shortfalls and rough edges); `docs/architecture.md`; and the parity checklists `docs/parity-checklist.md` (generated), `docs/ui-parity.md`, `docs/file-format-parity.md`, `docs/calendar-parity.md`. When work lands, update the gap, the parity checklist, the beta checklist's status when an item moves, and the progress log, as a fragment, `docs/log.d/ROADMAP/progress/<issue>.md`; a user-visible fix adds its line, with its issue linked, as a fragment of its own, `packaging/release-notes.d/fixes/<issue>.md` (a new feature: `new/<issue>.md`), not in `packaging/release-notes.md` itself, so pull requests don't conflict there (`docs/releasing.md`); and for each touched doc, add a row to its revision history as a fragment, `docs/log.d/<doc without .md>/revisions/<issue>.md`, which is where what changed is said and what kind of change it is (`minor`, `patch` or `major`). A pull request leaves the doc's status line (**Last updated** and **Change**) alone: the release pull request sets it from the fragments when it joins them in (`docs/log.d/README.md`), so that two pull requests touching the same doc never conflict there (#495).

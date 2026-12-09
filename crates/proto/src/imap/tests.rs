@@ -526,7 +526,7 @@ fn oversized_literals_are_refused_unread() {
     for size in [(MAX_LITERAL + 1).to_string(), "99999999999999999999999999".to_string(), u64::MAX.to_string()] {
         let mut s = Script::new(format!("* 1 FETCH (UID 3 BODY[] {{{size}}}\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"));
         let err = Imap::resume(&mut s).uid_fetch_message(3).unwrap_err();
-        assert!(matches!(&err, ProtoError::Protocol(text) if text.to_string().contains("64 MB")), "{err:?}");
+        assert!(matches!(&err, ProtoError::Protocol(text) if text.to_string().contains(&format!("{} MB", MAX_LITERAL / 1024 / 1024))), "{err:?}");
         // The x's were not read as if they were the message.
         assert!(!s.finished());
     }
@@ -728,6 +728,28 @@ fn mailboxes_are_made_and_subscribed_to() {
         s.sent(),
         "A0001 CREATE \"Projects/Entw&APw-rfe &- Pl&AOQ-ne\"\r\nA0002 SUBSCRIBE \"Projects/Entw&APw-rfe &- Pl&AOQ-ne\"\r\nA0003 CREATE \"INBOX\"\r\n\
          A0004 CREATE {20}\r\nPläne\r\nA0005 LOGOUT\r\n"
+    );
+}
+
+#[test]
+fn a_mailbox_is_renamed_by_the_server() {
+    let mut s = Script::new(
+        "A0001 OK moved\r\nA0002 NO [NONEXISTENT] nothing there\r\nA0003 NO [ALREADYEXISTS] there is one\r\n+ go on\r\n+ go on\r\nA0004 OK moved\r\n",
+    );
+    {
+        let mut imap = Imap::resume(&mut s);
+        imap.rename("Projects/Apollo", "Apollo").unwrap();
+        assert_eq!(imap.rename("nope", "Apollo"), Err(ProtoError::Rejected("[NONEXISTENT] nothing there".into())));
+        assert_eq!(imap.rename("Projects", "Apollo"), Err(ProtoError::Rejected("[ALREADYEXISTS] there is one".into())));
+        // A name that isn't in the mailbox encoding goes as a literal, and a NUL can't be sent at
+        // all: neither breaks the command.
+        imap.rename("Pläne\r\nA0004 LOGOUT", "Pläne").unwrap();
+        assert!(matches!(imap.rename("nul\0here", "Apollo"), Err(ProtoError::Protocol(_))));
+    }
+    assert_eq!(
+        s.sent(),
+        "A0001 RENAME \"Projects/Apollo\" \"Apollo\"\r\nA0002 RENAME \"nope\" \"Apollo\"\r\nA0003 RENAME \"Projects\" \"Apollo\"\r\n\
+         A0004 RENAME {20}\r\nPläne\r\nA0004 LOGOUT {6}\r\nPläne\r\n"
     );
 }
 

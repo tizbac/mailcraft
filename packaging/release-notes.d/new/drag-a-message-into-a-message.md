@@ -1,0 +1,1 @@
+- Drag a message from the list onto the message you are writing to attach it whole as an .eml file (up to 20 messages at a time, 64 MB together); the message being written is outlined while the drag is over it, and the pointer says the drop is welcome. A message let go elsewhere is not attached.

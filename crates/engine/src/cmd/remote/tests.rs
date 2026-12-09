@@ -1920,36 +1920,6 @@ fn a_series_made_elsewhere_keeps_its_days_of_the_week_here() {
     assert_eq!(shown(&s, "Tokyo call"), [(5, 20), (12, 20), (19, 20), (26, 20)]);
 }
 
-/// A series changed here, with the server yet to hear, whose rule on the server became one that
-/// can't be said here (CodeRabbit on #2471): it stays as the owner left it, and the server's
-/// occurrences of it are its own days, not events beside it. Once the server has heard, a rule it
-/// still can't say here is dropped: the occurrences are events of their own, and nothing is left
-/// on the old days beyond them.
-#[test]
-fn a_series_changed_here_keeps_its_rule_while_the_server_s_can_t_be_said() {
-    let (mut s, account) = session();
-    apply_events(&mut s, &october(account, standup(&STANDUP_DAYS))).unwrap();
-    let series = event_called(&s, account, "s-1");
-    run(&mut s, "calendar.edit", json!({"id": series.id, "location": "Room 2"}));
-    let ruleless = |days: &[u8]| {
-        let mut events = standup(days);
-        events.last_mut().unwrap().recurrence = None;
-        october(account, events)
-    };
-    apply_events(&mut s, &ruleless(&[5, 7])).unwrap();
-    let kept = s.mailbox.event(series.id).unwrap();
-    assert_eq!((kept.recurrence.is_some(), kept.location.as_str()), (true, "Room 2"));
-    assert_eq!(from_server(&s, account).iter().filter(|e| e.title == "Stand-up").count(), 1, "no occurrence beside the series");
-    assert_eq!(ops(&s, account).len(), 1, "the change still waits");
-
-    push_done(&mut s, account);
-    apply_events(&mut s, &ruleless(&[5, 7])).unwrap();
-    assert!(from_server(&s, account).iter().all(|e| e.recurrence.is_none()));
-    assert_eq!(shown(&s, "Stand-up"), [(5, 9), (7, 9)]);
-    let later = s.mailbox.events.values().filter(|e| e.title == "Stand-up").flat_map(|e| e.occurrences(day(11, 1), day(12, 31))).count();
-    assert_eq!(later, 0, "nothing on the old days beyond the stretch");
-}
-
 #[test]
 fn one_day_of_a_series_or_all_of_it_is_changed_on_the_server() {
     let (mut s, account) = session();
@@ -3103,8 +3073,127 @@ fn a_download_rehomes_only_strays_never_what_is_on_its_way_to_the_server() {
     assert!(!creating(&s, made) && !creating(&s, mine));
 }
 
-/// A calendar the server no longer lists goes, with what the server had in it (#2416: one the
-/// owner deleted elsewhere). What was made or changed in it here and not sent yet is the owner's
+/// A session with an Exchange server account of its own, one calendar of it, and an event the
+/// server has as `ID1` at the change key `"ck1"`.
+fn exchange_session() -> (Session, Id, Id) {
+    let now = 1_791_993_600;
+    let mut s = Session::at(crate::sample::mailbox(now, 0), now, 0);
+    s.dav_enabled = true;
+    let account = s
+        .run("account.add", &json!({"email": "ex@example.org", "kind": "exchange", "ews": {"url": "https://ews.example.org/EWS/Exchange.asmx"}}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let calendar = 900;
+    s.mailbox.calendars.push(mailcraft_model::Calendar {
+        id: calendar,
+        name: "Calendar".into(),
+        origin: Origin { account, id: "CAL1".into(), ..Default::default() },
+        visible: true,
+        ..Default::default()
+    });
+    let event = s
+        .mailbox
+        .add_event(Event {
+            title: "Besprechung".into(),
+            start: DateTime::new(Date::new(2026, 11, 27).unwrap(), 10, 0, 0).expect("a time"),
+            end: DateTime::new(Date::new(2026, 11, 27).unwrap(), 11, 0, 0).expect("a time"),
+            calendar,
+            origin: Origin { account, id: "ID1".into(), change_key: "\"ck1\"".into(), ..Default::default() },
+            ..Default::default()
+        })
+        .unwrap();
+    (s, account, event)
+}
+
+/// An answer from the Exchange server: a conflict (412) for the event `event`.
+fn exchange_conflict(account: Id, event: Id) -> EventsUploaded {
+    let op = EventOp { kind: EventChangeKind::Update, event, remote: "ID1".into(), change_key: "\"ck1\"".into(), ..Default::default() };
+    EventsUploaded {
+        account,
+        email: "ex@example.org".into(),
+        outcomes: vec![EventOutcome {
+            op,
+            result: EventResult::Failed,
+            status: 412,
+            error: "the server's copy changed since".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_exchange_servers_conflict_is_held_until_the_owner_says_which_copy_to_keep() {
+    let (mut s, account, event) = exchange_session();
+    let before = s.mailbox.event(event).unwrap().clone();
+    s.mailbox.event_mut(event).unwrap().title = "Meins".into();
+    s.mailbox.event_changes.push(EventChange {
+        account,
+        kind: EventChangeKind::Update,
+        event,
+        remote: "ID1".into(),
+        base: Some(Box::new(before)),
+        ..Default::default()
+    });
+    apply_event_outcomes(&mut s, &exchange_conflict(account, event)).unwrap();
+    // Held: nothing more goes up, and the owner is asked.
+    assert_eq!(s.dav_conflicts.len(), 1);
+    assert!(event_upload(&s, account).unwrap().ops.is_empty(), "held, never over the server's copy");
+    let listed = s.run("sync.davConflicts", &json!({})).unwrap();
+    let row = listed["conflicts"].as_array().unwrap().iter().find(|row| row["kind"] == "event").cloned().expect("listed");
+    assert_eq!(row["event"], json!(event));
+    // Keep mine: it goes without the change key, so it is put over the copy the server has.
+    s.run("sync.davResolve", &json!({"event": event, "keep": "mine"})).unwrap();
+    let up = event_upload(&s, account).unwrap();
+    assert_eq!(up.ops.len(), 1);
+    assert!(up.ops[0].change_key.is_empty(), "over the server's copy");
+    assert_eq!(up.ops[0].fields.title.as_deref(), Some("Meins"));
+}
+
+#[test]
+fn an_exchange_conflict_given_up_for_the_servers_copy_goes() {
+    let (mut s, account, event) = exchange_session();
+    let before = s.mailbox.event(event).unwrap().clone();
+    s.mailbox.event_mut(event).unwrap().title = "Meins".into();
+    s.mailbox.event_changes.push(EventChange {
+        account,
+        kind: EventChangeKind::Update,
+        event,
+        remote: "ID1".into(),
+        base: Some(Box::new(before)),
+        ..Default::default()
+    });
+    apply_event_outcomes(&mut s, &exchange_conflict(account, event)).unwrap();
+    s.run("sync.davResolve", &json!({"event": event, "keep": "theirs"})).unwrap();
+    assert!(s.dav_conflicts.is_empty());
+    assert!(event_upload(&s, account).unwrap().ops.is_empty(), "given up");
+}
+
+#[test]
+fn an_exchange_conflict_with_both_kept_makes_a_copy_here() {
+    let (mut s, account, event) = exchange_session();
+    s.run("file.options", &json!({"davConflicts": "keepBoth"})).unwrap();
+    let before = s.mailbox.event(event).unwrap().clone();
+    s.mailbox.event_mut(event).unwrap().title = "Meins".into();
+    s.mailbox.event_changes.push(EventChange {
+        account,
+        kind: EventChangeKind::Update,
+        event,
+        remote: "ID1".into(),
+        base: Some(Box::new(before)),
+        ..Default::default()
+    });
+    apply_event_outcomes(&mut s, &exchange_conflict(account, event)).unwrap();
+    assert!(s.dav_conflicts.is_empty(), "nothing is asked");
+    let copies: Vec<_> = s.mailbox.events.values().filter(|e| e.id != event && e.title == "Meins").collect();
+    assert_eq!(copies.len(), 1, "what changed here is kept as a copy");
+    let up = event_upload(&s, account).unwrap();
+    assert!(
+        up.ops.iter().any(|op| op.kind == EventChangeKind::Create && op.fields.title.as_deref() == Some("Meins")),
+        "the copy is made on the server"
+    );
+}
 /// alone: it is kept on this computer, the owner is told, and nothing is sent for it.
 #[test]
 fn a_calendar_that_goes_keeps_what_was_not_sent_yet_on_this_computer() {

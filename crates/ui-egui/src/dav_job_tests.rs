@@ -93,7 +93,7 @@ fn a_job_is_started_with_the_homes_passwords_and_its_answer_is_taken_in_once() {
             signed_in: vec![HOME.into()],
             ..Default::default()
         };
-        send.send(DavDone { download }).unwrap();
+        send.send(DavDone { download, ..Default::default() }).unwrap();
         receive
     }));
     a.dav_tick();
@@ -108,6 +108,78 @@ fn a_job_is_started_with_the_homes_passwords_and_its_answer_is_taken_in_once() {
     // The account's mail password is not held under the origin: it is looked up at every job, by
     // the rule as it stands.
     assert!(a.dav_passwords.is_empty());
+}
+
+#[test]
+fn a_meeting_in_the_mail_asks_the_calendar_server_now() {
+    let (mut a, id) = app(false);
+    a.passwords.insert(id, "mail".into());
+    let asked: Arc<Mutex<Vec<Id>>> = Arc::default();
+    let seen = asked.clone();
+    a.services.dav = Some(Box::new(move |job: DavJob| {
+        seen.lock().unwrap().push(job.ask.account);
+        let (send, receive) = std::sync::mpsc::channel();
+        let collection = format!("{HOME}/cal/ada/work/");
+        let event = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nSUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let download = DavDownload {
+            account: job.ask.account,
+            email: job.ask.email.clone(),
+            server: job.ask.server.clone(),
+            listing: Some(DavListing {
+                calendars: vec![DavCalendar { href: collection.clone(), name: "Work".into(), ..Default::default() }],
+                complete: true,
+                capped: false,
+            }),
+            collections: vec![DavRead {
+                href: collection.clone(),
+                state: DavReadState::Read,
+                complete: true,
+                changes: vec![DavChange { href: format!("{collection}a.ics"), etag: "\"1\"".into(), raw: Some(event.into()), gone: false }],
+                members: Some(vec![format!("{collection}a.ics")]),
+                ..Default::default()
+            }],
+            signed_in: vec![HOME.into()],
+            ..Default::default()
+        };
+        send.send(DavDone { download, ..Default::default() }).unwrap();
+        receive
+    }));
+    let day = mailcraft_time::Date::new(2026, 12, 1).unwrap();
+    // Look Again: the account's own server is asked now, not when it is next due.
+    assert_eq!(a.calendar_job_around(id, day), Ok(()));
+    assert!(a.calendar_syncing(), "the reading pane says it is looking");
+    assert_eq!(*asked.lock().unwrap(), [id]);
+    // One at a time: a second ask waits for the first.
+    assert!(a.calendar_job_around(id, day).is_err());
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    // Its answer is taken in like any other, and the meeting is on the calendar here.
+    a.dav_tick();
+    assert!(a.session.mailbox.events.values().any(|e| e.title == "Planning" && e.origin.account == id));
+    assert!(!a.calendar_syncing());
+}
+
+#[test]
+fn asking_the_calendar_server_now_needs_the_feature_the_host_and_a_calendar() {
+    let (mut a, id) = app(false);
+    let day = mailcraft_time::Date::new(2026, 12, 1).unwrap();
+    a.services.dav = Some(Box::new(|_: DavJob| std::sync::mpsc::channel().1));
+    a.session.dav_enabled = false;
+    assert!(a.calendar_job_around(id, day).is_err(), "the feature is off");
+    a.session.dav_enabled = true;
+    a.services.dav = None;
+    assert!(a.calendar_job_around(id, day).is_err(), "no host");
+    a.services.dav = Some(Box::new(|_: DavJob| std::sync::mpsc::channel().1));
+    a.session.prefs.offline = true;
+    assert!(a.calendar_job_around(id, day).is_err(), "working offline");
+    a.session.prefs.offline = false;
+    // An account with no calendar on a server: nothing to ask.
+    assert!(a.calendar_job_around(u64::MAX, day).is_err());
+    let homes = a.session.mailbox.account(id).unwrap().dav.as_ref().unwrap().calendar_homes.clone();
+    a.session.mailbox.account_mut(id).unwrap().dav.as_mut().unwrap().calendar_homes.clear();
+    assert!(a.calendar_job_around(id, day).is_err());
+    // And what it was is asked again when it is put back.
+    a.session.mailbox.account_mut(id).unwrap().dav.as_mut().unwrap().calendar_homes = homes;
+    assert_eq!(a.calendar_job_around(id, day), Ok(()));
 }
 
 #[test]
@@ -152,7 +224,7 @@ fn failing_job(a: &mut MailApp, problem: mailcraft_model::DavProblem) -> Arc<Mut
             problem,
             ..Default::default()
         };
-        send.send(DavDone { download }).unwrap();
+        send.send(DavDone { download, ..Default::default() }).unwrap();
         receive
     }));
     jobs
@@ -252,7 +324,7 @@ fn one_account_in_trouble_does_not_hold_up_another() {
             problem,
             ..Default::default()
         };
-        send.send(DavDone { download }).unwrap();
+        send.send(DavDone { download, ..Default::default() }).unwrap();
         receive
     }));
     for _ in 0..4 {
@@ -279,7 +351,7 @@ fn what_is_held_is_the_password_that_was_sent_not_what_would_be_found_now() {
             signed_in: vec![HOME.into()],
             ..Default::default()
         };
-        send.send(DavDone { download }).unwrap();
+        send.send(DavDone { download, ..Default::default() }).unwrap();
         receive
     }));
     a.dav_tick();
@@ -429,7 +501,7 @@ fn held_job(a: &mut MailApp, problem: mailcraft_model::DavProblem, took: &[&str]
     std::thread::spawn(move || {
         while wait.recv().is_ok() {
             for (send, download) in answers.lock().unwrap().drain(..) {
-                let _ = send.send(DavDone { download });
+                let _ = send.send(DavDone { download, ..Default::default() });
             }
         }
     });
@@ -491,4 +563,26 @@ fn a_server_that_took_its_password_keeps_it_when_another_refuses() {
     until_taken_in(&mut a, id);
     assert_eq!(a.dav_password(id, HOME).as_deref(), Some("calendars"), "taken, and still held");
     assert_eq!(a.dav_password(id, OTHER), None, "refused: not held");
+}
+
+#[test]
+fn a_calendar_servers_calendar_that_takes_new_events_shows_no_lock() {
+    let (mut a, id) = app(false);
+    let calendar =
+        |name: &str, read_only: bool| DavCalendar { href: format!("{HOME}/cal/ada/{name}/"), name: name.into(), read_only, ..Default::default() };
+    let download = DavDownload {
+        account: id,
+        email: "ada@example.org".into(),
+        server: a.execute("sync.davRequest", json!({"account": id})).unwrap()["ask"]["server"].as_str().unwrap().to_string(),
+        listing: Some(DavListing { calendars: vec![calendar("work", false), calendar("shared", true)], complete: true, capped: false }),
+        signed_in: vec![HOME.into()],
+        ..Default::default()
+    };
+    a.execute("sync.applyDav", json!({"result": download})).unwrap();
+    let lock = |name: &str| {
+        let c = a.session.mailbox.calendars.iter().find(|c| c.name == name).unwrap();
+        crate::calendar_view::read_only(&a, c.id)
+    };
+    assert!(!lock("work"), "new events go into it");
+    assert!(lock("shared"), "it can only be read");
 }

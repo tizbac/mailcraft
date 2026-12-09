@@ -1,0 +1,1 @@
+- **Merge Duplicates works on contacts kept by a server.** Contacts in a writable contacts folder or a CardDAV or Exchange server address book can be merged like any other: the kept contact's change and the other cards' deletions go to the server at the next Send/Receive, and one Undo puts them back. A folder or address book you can only read still refuses, and says why.

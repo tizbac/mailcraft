@@ -1,0 +1,1 @@
+- A folder made in an IMAP account is made on its server with the next Send/Receive, beside its Inbox when it is at the account's top level, instead of only when a message is moved into it. A folder inside one the server has yet to have is still made by the move that puts mail in it, and a folder the server won't make is said, with its mail waiting for the next run.

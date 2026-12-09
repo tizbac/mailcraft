@@ -26,6 +26,8 @@ mailcraft-host = { workspace = true }
 mailcraft-ui-egui = { workspace = true }
 # The bundled spelling list is parsed off the frame thread at start (`main`).
 mailcraft-spell = { workspace = true }
+# Dragging a message out of the window: OLE on Windows, XDND on Linux.
+mailcraft-drag-out = { workspace = true }
 # The control key file's location (shared with the MCP bridge).
 mailcraft-control-key = { workspace = true }
 # Sockets: Send/Receive runs on a background thread.
@@ -233,3 +235,8 @@ rfd = { workspace = true }
 # being written (egui's own clipboard carries text only). Already in the tree: egui's window
 # layer copies text through it.
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+
+[target.'cfg(windows)'.dependencies]
+# Excel's "XML Spreadsheet" clipboard data, which `arboard` has no way to name (`clipboard.rs`):
+# the same crate `arboard` reads "HTML Format" with. MIT OR Apache-2.0.
+clipboard-win = "5.4"

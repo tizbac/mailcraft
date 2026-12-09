@@ -7,7 +7,7 @@ use mailcraft_model::Attachment;
 use serde_json::{Value, json};
 
 use super::{MAX_ATTACHMENT, MAX_ATTACHMENTS, compose_mut, eml_attachment, numbered};
-use crate::cmd::{bad, fail};
+use crate::cmd::{bad, fail, targets_now};
 use crate::{CmdError, CmdResult, Session, p};
 
 /// The `id` a command takes, which it must have (never the selection).
@@ -43,6 +43,38 @@ pub(super) fn business_card(s: &mut Session, v: &Value) -> CmdResult {
     add(s, Attachment::new(name, "text/vcard", bytes))
 }
 
+/// The most messages one drag or drop attaches to the message being written.
+const MOST_MESSAGES: usize = 20;
+
+/// Attach Message: the messages dragged into the one being written, each attached whole as an
+/// `.eml`, as Attach Item and Forward as Attachment attach one. Nothing is attached when one of
+/// them can't go whole, or the whole lot is more than a message can carry.
+pub(super) fn attach_messages(s: &mut Session, v: &Value) -> CmdResult {
+    p::only(v, &["id", "ids"])?;
+    // Named by `id`/`ids`, or the selection: each must be a message that is here.
+    let ids = targets_now(s, v)?;
+    if ids.len() > MOST_MESSAGES {
+        return Err(failed!("at most {n} messages can be attached at once", n = MOST_MESSAGES));
+    }
+    let whole: Vec<Attachment> = ids.iter().map(|id| eml_attachment(s, *id)).collect::<Result<Vec<_>, _>>()?;
+    let total = whole.iter().fold(0usize, |sum, a| sum.saturating_add(a.size()));
+    if total > MAX_ATTACHMENT {
+        return Err(failed!("the messages attached together are larger than {mb} MB", mb = MAX_ATTACHMENT >> 20));
+    }
+    let c = compose_mut(s)?;
+    if c.attachments.len() + whole.len() > MAX_ATTACHMENTS {
+        return Err(fail("this message already has as many attachments as it can carry"));
+    }
+    let mut names = Vec::with_capacity(whole.len());
+    for a in whole {
+        let name = numbered(a.name.clone(), &c.attachments);
+        c.attachments.push(Attachment { name: name.clone(), ..a });
+        names.push(name);
+    }
+    c.dirty = true;
+    Ok(json!({"attached": names.len(), "names": names, "attachments": c.attachments.len()}))
+}
+
 fn add(s: &mut Session, a: Attachment) -> CmdResult {
     if a.size() > MAX_ATTACHMENT {
         return Err(failed!("{name} is larger than {mb} MB", name = a.name, mb = MAX_ATTACHMENT >> 20));
@@ -57,3 +89,7 @@ fn add(s: &mut Session, a: Attachment) -> CmdResult {
     c.dirty = true;
     Ok(json!({"name": name, "size": size, "attachments": c.attachments.len()}))
 }
+
+#[cfg(test)]
+#[path = "attach_message_tests.rs"]
+mod attach_message_tests;

@@ -1,0 +1,1 @@
+- Moving or renaming a folder of an IMAP account now reaches the server: the mailbox is renamed where the folder now sits, its mail and the folders below it come along with it, and the folder pane shows the paths the server gives them. A move the server refuses is said, and asked again at the next Send/Receive.

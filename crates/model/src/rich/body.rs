@@ -136,6 +136,25 @@ impl RichBody {
         &self.text
     }
 
+    /// The text to change (the caret and selection stay as they are).
+    pub fn text_mut(&mut self) -> &mut RichText {
+        &mut self.text
+    }
+
+    /// Change the text itself (a table cell, whose `table_at_mut` goes around the run-level
+    /// edits) as one undo step when `f` changes it; answers what `f` did.
+    pub fn edit_text<T>(&mut self, f: impl FnOnce(&mut RichText) -> Result<T, ModelError>) -> Result<T, ModelError> {
+        let before = self.text.clone();
+        let out = f(&mut self.text)?;
+        if self.text != before {
+            let after = std::mem::replace(&mut self.text, before);
+            self.push_undo();
+            self.text = after;
+            self.typing = None;
+        }
+        Ok(out)
+    }
+
     /// The text without formatting (positions count its characters). A manual line break is a
     /// newline here, one character for one, so the text an agent reads (`composing.body`) is
     /// ordinary text. The rich text still holds the line-break character.

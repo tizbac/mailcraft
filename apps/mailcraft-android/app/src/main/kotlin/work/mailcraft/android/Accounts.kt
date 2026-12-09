@@ -1,13 +1,19 @@
 // SPDX-FileCopyrightText: MailCraft contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-@file:Suppress("MaxLineLength")
+@file:Suppress("MaxLineLength", "TooManyFunctions")
 
 package work.mailcraft.android
 
+import uniffi.mailcraft_mobile.AccountSettings
 import uniffi.mailcraft_mobile.Core
 import uniffi.mailcraft_mobile.CoreException
+import uniffi.mailcraft_mobile.DavAccountSettings
 import uniffi.mailcraft_mobile.DownloadSettings
+import uniffi.mailcraft_mobile.ExchangeAccountSettings
+import uniffi.mailcraft_mobile.ImapAccountSettings
 import uniffi.mailcraft_mobile.KeepWindow
+import uniffi.mailcraft_mobile.LinchangeOutcome
+import uniffi.mailcraft_mobile.MailServer
 import uniffi.mailcraft_mobile.Permission
 import uniffi.mailcraft_mobile.PermissionOutcome
 import uniffi.mailcraft_mobile.PermissionState
@@ -154,10 +160,44 @@ internal sealed interface GrantResult {
     class Failed(val reason: String) : GrantResult
 }
 
+/** An account the owner has: its settings, and how they are tried and changed. */
+internal interface AccountSettingsApi {
+    /** An account's settings, for the Edit form (never its password). */
+    suspend fun settings(account: ULong): AccountSettings
+
+    /** Tries an IMAP account's servers and password before it is added or changed. */
+    suspend fun checkImap(settings: ImapAccountSettings)
+
+    /** Changes an IMAP account's settings; an empty password keeps the one it has. */
+    suspend fun editImap(account: ULong, settings: ImapAccountSettings)
+
+    /** Changes an Exchange server account's settings; an empty password keeps the one it has. */
+    suspend fun editExchange(account: ULong, settings: ExchangeAccountSettings)
+}
+
 /** What the screens ask of the core about accounts: one seam, so that they run without the library. */
-internal interface AccountsApi {
+internal interface AccountsApi : AccountSettingsApi {
     /** Signs in to add an account; [keep] is what the phone keeps of a new account's mail. */
     suspend fun signIn(email: String, keep: KeepChoice): SignInResult
+
+    /** Adds an account that signs in with a password (IMAP to read, SMTP to send): its id. */
+    suspend fun addImap(settings: ImapAccountSettings): ULong
+
+    /** Adds an Exchange server account (Exchange Web Services): its id. */
+    suspend fun addExchange(settings: ExchangeAccountSettings): ULong
+
+    /** Obtains a Linchange application password on the server's own page, and adds the account. */
+    suspend fun addLinchange(email: String, displayName: String, server: String, description: String): LinchangeResult =
+        LinchangeResult.Failed("This build can't sign in to Linchange.")
+
+    /** Calls off the Linchange approval that is open, if one is. */
+    fun cancelLinchange() {}
+
+    /** Adds a CalDAV and CardDAV account: calendars and address books alone. */
+    suspend fun addDav(settings: DavAccountSettings): ULong
+
+    /** Changes a CalDAV and CardDAV account's settings. */
+    suspend fun editDav(account: ULong, settings: DavAccountSettings)
 
     suspend fun grant(account: ULong, permission: PermissionKind): GrantResult
 
@@ -170,6 +210,36 @@ internal interface AccountsApi {
     fun approvalLink(email: String): String?
 
     fun cancel()
+}
+
+/** How adding a Linchange account ended, as the screens read it. */
+internal sealed interface LinchangeResult {
+    class SignedIn(val account: ULong, val email: String, val name: String) : LinchangeResult
+
+    data object Cancelled : LinchangeResult
+
+    data object TimedOut : LinchangeResult
+
+    data object NoBrowser : LinchangeResult
+
+    class Failed(val reason: String) : LinchangeResult
+}
+
+/** Which field of the Linchange form was changed. */
+internal enum class LinchangeField {
+    Email,
+    DisplayName,
+    Server,
+}
+
+/** Which field of the CalDAV and CardDAV form was changed. */
+internal enum class DavField {
+    Email,
+    DisplayName,
+    Username,
+    Password,
+    CalendarHome,
+    ContactHome,
 }
 
 /** [AccountsApi] over the Rust core. What it hands the screens carries no token: the core keeps those. */
@@ -195,6 +265,37 @@ internal class CoreAccounts(private val core: Core, private val handback: SignIn
             handback.end(ticket)
         }
     }
+
+    override suspend fun addImap(settings: ImapAccountSettings): ULong = core.addImapAccount(settings)
+
+    override suspend fun addExchange(settings: ExchangeAccountSettings): ULong = core.addExchangeAccount(settings)
+
+    override suspend fun addDav(settings: DavAccountSettings): ULong = core.addDavAccount(settings)
+
+    override suspend fun editDav(account: ULong, settings: DavAccountSettings) = core.editDavAccount(account, settings)
+
+    override suspend fun addLinchange(email: String, displayName: String, server: String, description: String): LinchangeResult =
+        try {
+            when (val outcome = core.addLinchangeAccount(email, displayName, server, description)) {
+                is LinchangeOutcome.SignedIn -> LinchangeResult.SignedIn(outcome.account, outcome.email, outcome.name)
+                LinchangeOutcome.Cancelled -> LinchangeResult.Cancelled
+                LinchangeOutcome.TimedOut -> LinchangeResult.TimedOut
+                LinchangeOutcome.NoBrowser -> LinchangeResult.NoBrowser
+                is LinchangeOutcome.Failed -> LinchangeResult.Failed(outcome.reason)
+            }
+        } catch (_: CoreException) {
+            LinchangeResult.Failed("")
+        }
+
+    override fun cancelLinchange() = core.cancelLinchangeSignIn()
+
+    override suspend fun settings(account: ULong): AccountSettings = core.accountSettings(account)
+
+    override suspend fun checkImap(settings: ImapAccountSettings) = core.checkImapAccount(settings)
+
+    override suspend fun editImap(account: ULong, settings: ImapAccountSettings) = core.editImapAccount(account, settings)
+
+    override suspend fun editExchange(account: ULong, settings: ExchangeAccountSettings) = core.editExchangeAccount(account, settings)
 
     override suspend fun grant(account: ULong, permission: PermissionKind): GrantResult {
         val ticket = handback.begin() ?: return GrantResult.Failed("")
@@ -276,6 +377,68 @@ internal sealed interface Notice {
 internal sealed interface AddAccountState {
     /** The form: the address typed (it is only a hint for Microsoft's page), and why the last try ended. */
     data class Form(val email: String = "", val notice: Notice? = null, val keep: KeepChoice = KeepChoice()) : AddAccountState
+
+    /** A mail server that signs in with a password (IMAP to read, SMTP to send): the form, and why the last try ended. */
+    data class Imap(
+        val email: String = "",
+        val displayName: String = "",
+        val username: String = "",
+        val password: String = "",
+        val incomingHost: String = "",
+        val incomingPort: String = "993",
+        val incomingTls: Boolean = true,
+        val outgoingHost: String = "",
+        val outgoingPort: String = "587",
+        val outgoingTls: Boolean = false,
+        val notice: Notice? = null,
+        val working: Boolean = false,
+        /** The account this form edits; null when it adds one. */
+        val editing: ULong? = null,
+    ) : AddAccountState
+
+    /** An Exchange server account (Exchange Web Services): the form, and why the last try ended. */
+    data class Exchange(
+        val email: String = "",
+        val displayName: String = "",
+        val username: String = "",
+        val password: String = "",
+        val url: String = "",
+        val notice: Notice? = null,
+        val working: Boolean = false,
+        /** The account this form edits; null when it adds one. */
+        val editing: ULong? = null,
+    ) : AddAccountState
+
+    /**
+     * A Linchange account: the form, and the wait while the owner approves MailCraft on the
+     * server's own page in the browser (the account password and its second factor are typed
+     * there, never here). [server] is the server as typed; empty means the address's domain.
+     */
+    data class Linchange(
+        val email: String = "",
+        val displayName: String = "",
+        val server: String = "",
+        val notice: Notice? = null,
+        val working: Boolean = false,
+    ) : AddAccountState
+
+    /** Calendars and address books alone, over CalDAV and CardDAV: the form, and why the last try ended. */
+    data class Dav(
+        /** What the account is called: an address, or any other name that isn't empty. */
+        val email: String = "",
+        val displayName: String = "",
+        val username: String = "",
+        val password: String = "",
+        val calendarHome: String = "",
+        val contactHome: String = "",
+        /** The rest of the homes, kept as they were: a phone's form shows the first of each kind. */
+        val otherCalendarHomes: List<String> = emptyList(),
+        val otherContactHomes: List<String> = emptyList(),
+        val notice: Notice? = null,
+        val working: Boolean = false,
+        /** The account this form edits; null when it adds one. */
+        val editing: ULong? = null,
+    ) : AddAccountState
 
     /** Microsoft's page is open in the browser and the app waits for it. */
     data class Waiting(val email: String, val keep: KeepChoice = KeepChoice()) : AddAccountState
@@ -367,6 +530,39 @@ internal data class AccountsUi(
 )
 
 /** What the account screens ask of the app: one entry for each thing the owner can do there. */
+/** Which field of the mail-server form was changed. */
+internal enum class ImapField {
+    Email,
+    DisplayName,
+    Username,
+    Password,
+    IncomingHost,
+    IncomingPort,
+    OutgoingHost,
+    OutgoingPort,
+    ;
+
+    fun label(texts: Texts): String = when (this) {
+        Email -> texts.t("Email address")
+        DisplayName -> texts.t("Name (optional)")
+        Username -> texts.t("User name (optional)")
+        Password -> texts.t("Password")
+        IncomingHost -> texts.t("Incoming server")
+        IncomingPort -> texts.t("Port")
+        OutgoingHost -> texts.t("Outgoing server")
+        OutgoingPort -> texts.t("Port")
+    }
+}
+
+/** Which field of the Exchange form was changed. */
+internal enum class ExchangeField {
+    Email,
+    DisplayName,
+    Username,
+    Password,
+    Url,
+}
+
 @Suppress("LongParameterList")
 internal class AccountActions(
     val onEmail: (String) -> Unit = {},
@@ -378,6 +574,29 @@ internal class AccountActions(
     val onCopyMessage: (String) -> Unit = {},
     /** Leaves Add Account: the form is as new the next time. */
     val onLeaveAdd: () -> Unit = {},
+    /** Opens the form for a mail server that signs in with a password (IMAP). */
+    val onChooseImap: () -> Unit = {},
+    val onImapField: (ImapField, String) -> Unit = { _, _ -> },
+    val onImapIncomingTls: (Boolean) -> Unit = {},
+    val onImapOutgoingTls: (Boolean) -> Unit = {},
+    val onAddImap: () -> Unit = {},
+    /** Opens the form for an Exchange server account. */
+    val onChooseExchange: () -> Unit = {},
+    /** Opens the form for a Linchange account. */
+    val onChooseLinchange: () -> Unit = {},
+    val onLinchangeField: (LinchangeField, String) -> Unit = { _, _ -> },
+    /** Asks Linchange's page for an application password and adds the account. */
+    val onAddLinchange: () -> Unit = {},
+    /** Calls off the Linchange approval that is open. */
+    val onCancelLinchange: () -> Unit = {},
+    /** Opens the form for calendars and address books alone (CalDAV and CardDAV). */
+    val onChooseDav: () -> Unit = {},
+    val onDavField: (DavField, String) -> Unit = { _, _ -> },
+    val onAddDav: () -> Unit = {},
+    /** Opens the form for an account the owner has, to change its settings. */
+    val onEditAccount: (AccountItem) -> Unit = {},
+    val onExchangeField: (ExchangeField, String) -> Unit = { _, _ -> },
+    val onAddExchange: () -> Unit = {},
     /** A sign-in again for an account the owner has; the address is the form's hint. */
     val onSignInAgain: (AccountItem) -> Unit = {},
     val onAsk: (AccountItem, PermissionKind) -> Unit = { _, _ -> },

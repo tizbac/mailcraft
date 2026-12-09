@@ -17,6 +17,8 @@ mailcraft-time = { workspace = true }
 mailcraft-mime-model = { workspace = true }
 # The organisation's Offline Address Book (`oab`), read (#1393).
 mailcraft-oab = { workspace = true }
+# A contact's card, as an upload carries it, is read into the model's own contact.
+mailcraft-vcard = { workspace = true }
 # The certificates of the Offline Address Book read (#1393): the directory's own are CMS SignedData.
 mailcraft-smime = { workspace = true }
 log = { workspace = true }

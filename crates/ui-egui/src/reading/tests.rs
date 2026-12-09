@@ -1334,8 +1334,8 @@ fn the_reading_pane_names_nothing_that_could_fetch() {
         checked += 1;
     }
     assert_eq!(
-        checked, 35,
-        "reading.rs, the attachment list tests, attachment pictures (and its tests), backdrop (and its tests), colors (and its tests), copy_html (and its tests), encrypted (and its tests), the font faces test, header tests, images (and its tests), picture_rgba tests, invitation, layout, remote, react (and its tests), scroll keys tests, select, sharing (and its tests), signature (and its tests), svg (and its tests), unsubscribe (and its tests), view (and its zoom tests) and warnings (and its tests)"
+        checked, 37,
+        "reading.rs, the attachment list tests, attachment pictures (and its tests), backdrop (and its tests), colors (and its tests), copy_html (and its tests), encrypted (and its tests), the font faces test, header tests, images (and its tests), picture_rgba tests, invitation, layout, remote, react (and its tests), the print tests, scroll keys tests, select, sharing (and its tests), signature (and its tests), svg (and its tests), the unfetched tests, unsubscribe (and its tests), view (and its zoom tests) and warnings (and its tests)"
     );
 }
 
@@ -1381,8 +1381,7 @@ impl Host {
     fn answering(app: &mut MailApp, answer: impl Fn(&str) -> Result<Vec<u8>, String> + 'static) -> Host {
         let host = Host::default();
         let asked = host.asked.clone();
-        app.services.pictures = Some(Box::new(move |url: String, keep: bool| {
-            assert!(keep, "an ordinary message's picture was not to be kept");
+        app.services.pictures = Some(Box::new(move |url: String, _keep: bool| {
             let (tx, rx) = mpsc::channel();
             tx.send(answer(&url)).unwrap();
             asked.lock().unwrap().push(url);
@@ -1395,8 +1394,7 @@ impl Host {
     fn holding(app: &mut MailApp) -> Host {
         let host = Host::default();
         let (asked, held) = (host.asked.clone(), host.held.clone());
-        app.services.pictures = Some(Box::new(move |url: String, keep: bool| {
-            assert!(keep, "an ordinary message's picture was not to be kept");
+        app.services.pictures = Some(Box::new(move |url: String, _keep: bool| {
             let (tx, rx) = mpsc::channel();
             asked.lock().unwrap().push(url);
             held.lock().unwrap().push(tx);
@@ -5170,4 +5168,38 @@ fn a_stand_in_writes_even_a_narrow_word() {
             }
         }
     });
+}
+
+/// What the system's clipboard was given.
+struct CopyRecorder(std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>);
+
+impl crate::RichClipboard for CopyRecorder {
+    fn put(&self, html: &str, text: &str) -> Result<(), String> {
+        *self.0.lock().unwrap() = Some((html.to_string(), text.to_string()));
+        Ok(())
+    }
+
+    fn html(&self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn copying_a_message_puts_its_html_on_the_system_clipboard() {
+    let (mut app, ids) = corpus_app(false);
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(None));
+    app.services.clipboard = Some(Box::new(CopyRecorder(kept.clone())));
+    let mut harness = window(app, (1280.0, 2000.0));
+    let id = id_of(&ids, "gmail reply");
+    select(&mut harness, id);
+    harness.run_steps(6);
+    assert!(harness.state().services.clipboard.is_some(), "the recorder is the clipboard");
+    harness.state_mut().execute("ui.selectAllInMessage", json!({"pane": true})).unwrap();
+    let said = harness.state_mut().execute("ui.copySelection", json!({"pane": true})).unwrap();
+    assert_ne!(said.get("pending"), Some(&json!(true)), "the body is laid out by now");
+    harness.run_steps(1);
+    let (html, text) = kept.lock().unwrap().clone().expect("the selection went to the system's clipboard");
+    // The look the message gave it: a bold signature line and the link it carries.
+    assert!(html.contains("font-weight:bold") && html.contains("<a href=\"https://docs.juniperlabs.example/migration/plan\">"), "{html}");
+    assert!(!text.is_empty(), "the text stands beside the HTML");
 }

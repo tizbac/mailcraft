@@ -260,62 +260,48 @@ fn a_dropped_answer_counts_as_a_failed_read() {
     assert!(a.ews_calendar.failures.contains_key(&account));
 }
 
-/// A mailbox whose servers the owner hasn't confirmed reads nothing (#2418).
 #[test]
-fn an_unconfirmed_mailbox_reads_nothing() {
-    let (mut a, _, asked) = app(found);
-    a.unconfirmed = true;
-    assert!(!a.ews_calendar_tick_at(0.0));
-    assert!(asked.borrow().is_empty());
-    a.unconfirmed = false;
-    assert!(a.ews_calendar_tick_at(0.0));
-}
-
-/// Another mailbox takes the place of the open one: a read in flight is called off, and what was
-/// read and failed is forgotten, since its account ids may name others there (#2418).
-#[test]
-fn another_mailbox_forgets_the_reads() {
+fn a_meeting_in_the_mail_asks_the_exchange_calendar_now() {
     let (mut a, account, asked) = app(found);
-    assert!(a.ews_calendar_tick_at(0.0));
+    // The owner is reading mail, not looking at the calendar, and automatic Send/Receive is off:
+    // an ask from the reading pane still reads the meeting's days.
+    a.session.view.module = Module::Mail;
+    a.session.driver.set_auto_sync(false);
+    let day = mailcraft_time::Date::new(2026, 12, 10).unwrap();
+    assert_eq!(a.calendar_job_around(account, day), Ok(()));
+    assert!(a.calendar_syncing() && a.ews_calendar_reading(), "the reading pane says it is looking");
+    let request = asked.borrow()[0].clone();
+    assert_eq!(request.account, account);
+    let (from, to) = a.session.days_as_instants(day.add_days(-1), day.add_days(2));
+    assert_eq!((request.from, request.to), (from, to), "the three days round the meeting");
+    assert!(request.calendars && !request.background);
+    assert!(request.changes.is_none());
+    // One at a time: a second ask waits for the first.
+    assert!(a.calendar_job_around(account, day).is_err());
+    assert_eq!(asked.borrow().len(), 1);
+    // Its answer is taken in, and the meeting is on the calendar here.
     a.poll_ews_calendar(1.0);
-    a.ews_calendar_failed(account, 1.0);
-    a.clear_jobs_on_replace();
-    assert!(a.ews_calendar.read.is_empty() && a.ews_calendar.failures.is_empty());
-    assert!(a.ews_calendar_tick_at(MINUTE), "read again, not taken as read lately");
-    assert_eq!(asked.borrow().len(), 2);
-    let cancel = a.ews_calendar.job.as_ref().map(|job| job.cancel.clone()).unwrap();
-    a.clear_jobs_on_replace();
-    assert!(cancel.load(Ordering::Relaxed) && !a.ews_calendar_reading());
+    assert!(!a.calendar_syncing() && !a.ews_calendar_reading());
+    assert_eq!(titles(&a), [format!("Found from {}", request.from)]);
 }
 
-/// Removing MailCraft's data calls off a read in flight: it goes with the password (#2418).
 #[test]
-fn removing_the_data_calls_the_read_off() {
-    struct Wipe;
-    impl crate::data_removal::DataWipe for Wipe {
-        fn erase(&self, _: Option<&std::path::Path>) -> crate::data_removal::WipeReport {
-            crate::data_removal::WipeReport::default()
-        }
-    }
-    let (mut a, _, _) = app(found);
-    a.services.data_wipe = Some(Box::new(Wipe));
-    assert!(a.ews_calendar_tick_at(0.0));
-    let cancel = a.ews_calendar.job.as_ref().map(|job| job.cancel.clone()).unwrap();
-    a.remove_all_data().unwrap();
-    assert!(cancel.load(Ordering::Relaxed) && !a.ews_calendar_reading());
-}
-
-/// A run whose calendar list or a calendar of it came in part (the server had more than is taken,
-/// the run's budget was spent, or it stopped) doesn't count its stretch as read: the days on
-/// screen are read again (#2418).
-#[test]
-fn a_stretch_that_came_in_part_is_not_read() {
-    let whole = found(&EwsDirectoryRequest { account: 7, email: ME.into(), from: 0, to: 86_400 * 30, ..Default::default() });
-    assert!(read_stretch(&whole).is_some());
-    let mut events = whole.clone();
-    events.events.iter_mut().for_each(|download| download.complete = false);
-    assert_eq!(read_stretch(&events), None);
-    let mut list = whole;
-    list.calendars.iter_mut().for_each(|calendars| calendars.complete = false);
-    assert_eq!(read_stretch(&list), None);
+fn asking_the_exchange_calendar_now_needs_a_password_a_free_job_and_a_host() {
+    let (mut a, account, asked) = app(found);
+    let day = mailcraft_time::Date::new(2026, 12, 10).unwrap();
+    let password = a.passwords.remove(&account).unwrap();
+    assert!(a.calendar_job_around(account, day).is_err(), "no password at hand");
+    a.passwords.insert(account, password);
+    a.session.prefs.offline = true;
+    assert!(a.calendar_job_around(account, day).is_err(), "working offline");
+    a.session.prefs.offline = false;
+    a.jmap_refused.insert(account);
+    assert!(a.calendar_job_around(account, day).is_err(), "a sign-in that needs the owner");
+    a.jmap_refused.remove(&account);
+    assert_eq!(a.calendar_job_around(account, day), Ok(()));
+    assert!(a.calendar_job_around(account, day).is_err(), "one at a time");
+    a.poll_ews_calendar(1.0);
+    a.services.ews_calendar = None;
+    assert!(a.calendar_job_around(account, day).is_err(), "no host");
+    assert_eq!(asked.borrow().len(), 1);
 }

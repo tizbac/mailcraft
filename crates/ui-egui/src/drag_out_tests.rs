@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: MailCraft contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Messages dragged out of the window are written as `.eml` files once the pointer is outside it.
+//! Messages dragged out of the window are written once the pointer is outside it: `.eml` or `.msg`
+//! as File › Options chooses, an attachment's chip its file, and the pointer gone (X11) or past
+//! the window's edge (Wayland and Windows, where a grab keeps sending motion) is out.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use mailcraft_engine::Session;
 
+use crate::drag_out::{attachment_file, outside};
 use crate::mail_view::MessageDrag;
 use crate::{MailApp, Services};
 
@@ -60,12 +63,47 @@ fn a_pointer_that_grazes_the_edge_keeps_the_drag_inside_the_window() {
     assert!(egui::DragAndDrop::has_payload_of_type::<MessageDrag>(&ctx), "a move to a folder goes on");
 }
 
+/// X11 stops reporting the pointer once it leaves the window: gone with a drag under way is out,
+/// so the drag out happens there.
 #[test]
-fn a_pointer_the_window_no_longer_knows_keeps_the_drag_inside_it() {
+fn a_pointer_the_window_no_longer_knows_is_out() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (mut a, ctx) = (app(), egui::Context::default());
     dragging(&a, &ctx, pos2(790.0, 300.0));
-    frame(&ctx, vec![Event::PointerGone], |ctx| assert!(a.take_drag_out(ctx).is_none()));
-    assert!(egui::DragAndDrop::has_payload_of_type::<MessageDrag>(&ctx), "a move to a folder goes on");
+    let mut taken = None;
+    frame(&ctx, vec![Event::PointerGone], |ctx| taken = a.take_drag_out(ctx));
+    let out = taken.expect("the message is written");
+    assert_eq!(out.files.len(), 1);
+    out.remove().unwrap();
+}
+
+#[test]
+fn a_drag_whose_pointer_leaves_the_window_is_out() {
+    let ctx = egui::Context::default();
+    frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 20.0)), button(pos2(20.0, 20.0), true)], |_| {});
+    // Far enough to be a drag, still inside.
+    frame(&ctx, vec![Event::PointerMoved(pos2(120.0, 120.0))], |_| {});
+    assert!(!ctx.input(outside), "inside the window it is not out");
+    // Past the edge: outside.
+    frame(&ctx, vec![Event::PointerMoved(pos2(900.0, 120.0))], |_| {});
+    assert!(ctx.input(outside), "past the edge it is out");
+}
+
+#[test]
+fn a_drag_whose_pointer_is_gone_is_out() {
+    let ctx = egui::Context::default();
+    frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 20.0)), button(pos2(20.0, 20.0), true)], |_| {});
+    frame(&ctx, vec![Event::PointerMoved(pos2(120.0, 120.0))], |_| {});
+    frame(&ctx, vec![Event::PointerGone], |_| {});
+    assert!(ctx.input(outside), "gone is out");
+}
+
+#[test]
+fn a_click_without_a_drag_is_not_out() {
+    let ctx = egui::Context::default();
+    frame(&ctx, vec![Event::PointerMoved(pos2(20.0, 20.0)), button(pos2(20.0, 20.0), true)], |_| {});
+    frame(&ctx, vec![Event::PointerGone], |_| {});
+    assert!(!ctx.input(outside), "a press that never moved is no drag");
 }
 
 #[test]
@@ -103,6 +141,40 @@ fn a_pointer_that_leaves_the_window_with_the_button_down_takes_the_message_as_an
     let folder = out.folder.clone();
     out.remove().unwrap();
     assert!(!folder.exists(), "the folder goes with the drag");
+}
+
+#[test]
+fn a_message_dragged_out_is_written_as_a_msg_when_options_choose_it() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut a, ctx) = (app(), egui::Context::default());
+    a.session.prefs.save_message_format = mailcraft_engine::SaveMessageFormat::Msg;
+    let id = a.session.mailbox.messages.values().find(|m| !m.draft && !m.subject.trim().is_empty()).map(|m| m.id).expect("sample mail");
+    let out = dragged_out(&mut a, &ctx, vec![id]).expect("written");
+    assert_eq!(out.files[0].extension().and_then(|e| e.to_str()), Some("msg"), "named as File › Options chooses");
+    let bytes = std::fs::read(&out.files[0]).expect("the file is there");
+    assert!(bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]), "an Outlook message file, not an Internet one");
+    out.remove().unwrap();
+}
+
+#[test]
+fn an_attachment_dragged_out_is_written_as_the_file_it_names() {
+    let now = 1_800_000_000;
+    let mut a = MailApp::new(Session::at(mailcraft_engine::sample::mailbox(now, 0), now, 0), Services::default());
+    a.autosave = false;
+    let (id, name) = a
+        .session
+        .mailbox
+        .messages
+        .values()
+        .find_map(|m| m.attachments.first().map(|a| (m.id, a.name.clone())))
+        .expect("the sample mailbox has a message with an attachment");
+    let folder = std::env::temp_dir().join(format!("mailcraft-drag-test-{}-attachment", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder to drag into");
+    let file = attachment_file(&mut a, id, 0, &folder).expect("the attachment is written");
+    assert_eq!(file.file_name().and_then(|f| f.to_str()), Some(mailcraft_engine::opening::save_name(&name).as_str()));
+    assert!(std::fs::metadata(&file).is_ok_and(|m| m.len() > 0), "the file has the attachment's bytes");
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]

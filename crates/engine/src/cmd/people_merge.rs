@@ -26,9 +26,13 @@
 //! cut, then or later: a merged field that would hold more than `people.edit` and the vCard reader
 //! keep ([`MAX_VALUES`], [`MAX_CATEGORIES`], notes whose vCard line is longer than [`MAX_NOTES`]
 //! bytes), where the kept contact's own didn't, is refused and named. Then the others are removed: one
-//! command, so one undo step brings them all back. A contact that an account's server keeps (a
-//! Microsoft account's contacts are read from it, and nothing changed here goes back) is never
-//! merged, kept or removed: the command refuses it, and the list of groups says why.
+//! command, so one undo step brings them all back. A contact of a folder or an address book that a
+//! server keeps and the account may write is merged like any other: the kept one is noted as
+//! changed for its server and each other as deleted (`contacts_remote::note_contact`, or
+//! `remote::note_book_contact_changed` for a CardDAV or Exchange address book), so the next
+//! Send/Receive takes the merge there. One in a folder or book the account may only read (or one
+//! the server no longer lists) is never merged, kept or removed: the command refuses it, and the
+//! list of groups says why.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -73,7 +77,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 const FIND: &str = r#"{"ids"?: [number] (2 to 100 contacts to merge whatever they share; default: every group of contacts that share an e-mail address or a phone number)} → {"groups": [{"ids", "keep" (suggested), "names", "shares", "locked": [{"id", "why"}], "mergeable", "fields": [{"field", "values": [{"id", "value"}]}]}], "more"}"#;
-const MERGE: &str = r#"{"keep": number, "others": [number] (1 to 99, removed after the merge), "fields"?: {"<field>": number (take that contact's value) | "all" (everybody's, for emails, phones, addresses, websites, categories, notes)}} fields: displayName, first, middle, last, nickname, company, title, department, birthday, notes, emails, phones, addresses, websites, categories"#;
+const MERGE: &str = r#"{"keep": number, "others": [number] (1 to 99, removed after the merge; the kept change and each removal go to its server when the folder or address book may be written), "fields"?: {"<field>": number (take that contact's value) | "all" (everybody's, for emails, phones, addresses, websites, categories, notes)}} fields: displayName, first, middle, last, nickname, company, title, department, birthday, notes, emails, phones, addresses, websites, categories"#;
 
 /// The fields of one value.
 pub const SCALARS: &[&str] = &["displayName", "first", "middle", "last", "nickname", "company", "title", "department", "birthday"];
@@ -125,11 +129,51 @@ impl Group {
     }
 }
 
-/// Why `c` can't be merged, when an account's server keeps it.
+/// Why `c` can't be merged: it is in a contacts folder or an address book the account may only
+/// read (or one its server no longer lists). A contact of a writable folder or book is merged,
+/// and what the merge does is noted for its server.
 pub fn locked(mailbox: &Mailbox, c: &Contact) -> Option<mailcraft_i18n::Text> {
-    let account = super::remote::keeper(mailbox, &c.origin)?;
-    let who = super::remote::who(account);
-    Some(said!("It is kept by the server of {who}, and changes made here are not sent back yet, so it can't be merged here.", who))
+    if c.origin.account == 0 {
+        return None;
+    }
+    let name = c.name();
+    if c.book_id.is_empty() {
+        match super::contacts_remote::home(mailbox, c.folder) {
+            Some(folder) if folder.writable => return None,
+            Some(folder) => {
+                return Some(said!(
+                    "\"{name}\" is in the contacts folder \"{folder}\", which can only be read: it can't be merged here.",
+                    name,
+                    folder = folder.name
+                ));
+            }
+            // A server keeps it, but not in a contacts folder or address book here (one from
+            // before folders were kept, or one the server has outside them): a change made here
+            // would never reach it, so it is left alone.
+            None => {
+                let account = super::remote::keeper(mailbox, &c.origin)?;
+                let who = super::remote::who(account);
+                return Some(said!(
+                    "\"{name}\" is kept by the server of {who}, but isn't in a contacts folder or address book MailCraft can write, so it can't be merged here.",
+                    name,
+                    who
+                ));
+            }
+        }
+    }
+    match mailbox.contact_books.iter().find(|book| book.account == c.origin.account && book.id == c.book_id) {
+        Some(book) if book.rights.can_edit() => None,
+        Some(book) => Some(said!(
+            "\"{name}\" is in the address book \"{book}\", which can only be read: the server hasn't given this account permission to change its contacts, so it can't be merged here.",
+            name,
+            book = book.name
+        )),
+        None => Some(said!(
+            "\"{name}\" is in the address book \"{book}\", which is no longer available. Send/Receive may bring it back, and the contact can be merged then.",
+            name,
+            book = c.book.trim()
+        )),
+    }
 }
 
 /// How much of a contact is filled in.
@@ -456,13 +500,8 @@ pub fn merged(mailbox: &Mailbox, keep: Id, others: &[Id], picks: &BTreeMap<Strin
     let all: Vec<Id> = std::iter::once(keep).chain(others.iter().copied()).collect();
     let contacts = members(mailbox, &all)?;
     for c in &contacts {
-        if let Some(account) = super::remote::keeper(mailbox, &c.origin) {
-            let (name, who) = (c.name(), super::remote::who(account));
-            return Err(failed!(
-                "\"{name}\" is kept by the server of {who}. Changes made here are not sent back yet, so it can't be merged here.",
-                name,
-                who
-            ));
+        if let Some(why) = locked(mailbox, c) {
+            return Err(CmdError::Said(why));
         }
     }
     let Some(first) = contacts.first() else { return Err(fail("the contact is gone")) };
@@ -653,9 +692,30 @@ fn merge(s: &mut Session, v: &Value) -> CmdResult {
         return Err(failed!("At most {max} contacts can be merged at once.", max = MAX_MERGE));
     }
     let contact = merged(&s.mailbox, keep, &others, &picks(v)?)?;
+    // The contacts as their servers have them now, before the merge changes anything here: a
+    // change to the kept one, and a deletion of each other, is worked out from them.
+    let before: Vec<Contact> = std::iter::once(keep).chain(others.iter().copied()).filter_map(|id| s.mailbox.contact(id).cloned()).collect();
+    let servers: Vec<(Id, Option<Contact>)> =
+        before.iter().filter(|c| c.book_id.is_empty()).map(|c| (c.id, super::contacts_remote::server_copy(&s.mailbox, c.id))).collect();
     *s.mailbox.contact_mut(keep)? = contact;
     for id in &others {
         s.mailbox.remove_contact(*id)?;
+    }
+    for c in &before {
+        let server = || servers.iter().find(|(id, _)| *id == c.id).and_then(|(_, s)| s.clone());
+        if c.book_id.is_empty() {
+            // A contact of a contacts folder (Graph, JMAP): the kept one as it is now, each other
+            // as gone. One kept on this computer notes nothing.
+            super::contacts_remote::note_contact(&mut s.mailbox, c.id, server())?;
+        } else if c.id == keep {
+            if let Some(after) = s.mailbox.contact(keep).cloned() {
+                super::remote::note_book_contact_changed(&mut s.mailbox, &after, mailcraft_model::remote::ContactChangeKind::Update);
+            }
+        } else {
+            // A CardDAV or Exchange address book's card: its deletion waits for the server. A card
+            // made here and never sent needs none: it goes with the contact.
+            super::remote::note_book_contact_changed(&mut s.mailbox, c, mailcraft_model::remote::ContactChangeKind::Delete);
+        }
     }
     if s.sel.contact.is_none_or(|c| others.contains(&c) || c == keep) {
         s.sel.contact = Some(keep);

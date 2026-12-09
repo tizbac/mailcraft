@@ -18,7 +18,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
 use std::sync::{Mutex, PoisonError};
 
 use mailcraft_host::signin::{
@@ -88,6 +87,22 @@ pub enum SignInOutcome {
     Failed { reason: String },
 }
 
+/// How adding a Linchange account ended: the owner approved MailCraft on the server's own page
+/// and the account is in, or it didn't.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LinchangeOutcome {
+    /// Signed in: the account is in the mailbox, with an application password named for this phone.
+    SignedIn { account: u64, email: String, name: String },
+    /// The owner called the approval off.
+    Cancelled,
+    /// The approval wasn't finished in the time it is waited for.
+    TimedOut,
+    /// No browser could be started for the page.
+    NoBrowser,
+    /// Anything else; `reason` is in the program's words.
+    Failed { reason: String },
+}
+
 /// How asking for a permission ended.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum PermissionOutcome {
@@ -118,11 +133,93 @@ pub enum PermissionState {
     Unknown,
 }
 
+/// One server of an account that signs in with a password: where it is, and whether the
+/// connection is encrypted from the first byte (`tls`, usually port 993 or 465) or with `STARTTLS`
+/// (usually 143 or 587). A server without encryption is never offered by the phone.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MailServer {
+    pub host: String,
+    pub port: u16,
+    /// `tls` or `starttls`.
+    pub security: String,
+}
+
+/// A mail account that signs in with a password: IMAP to read, SMTP to send.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ImapAccountSettings {
+    pub email: String,
+    /// What the folder pane calls it; empty: the address.
+    pub display_name: String,
+    /// The name the servers know the owner by; empty: the address.
+    pub username: String,
+    pub password: String,
+    pub incoming: MailServer,
+    pub outgoing: MailServer,
+}
+
+/// An Exchange server account: Exchange Web Services to read, send and keep its calendars and
+/// address books in step, with the password the owner types.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ExchangeAccountSettings {
+    pub email: String,
+    /// What the folder pane calls it; empty: the address.
+    pub display_name: String,
+    /// The name the server knows the owner by (`DOMAIN\user` or a UPN); empty: the address.
+    pub username: String,
+    pub password: String,
+    /// The `https://` address of the server's Exchange Web Services
+    /// (`…/EWS/Exchange.asmx`).
+    pub url: String,
+}
+
+/// Calendars and address books alone, over CalDAV and CardDAV, without mail: the two service homes
+/// the owner types, and the password they sign in with.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DavAccountSettings {
+    /// What the account is called: an e-mail address, or any other name that isn't empty.
+    pub email: String,
+    /// What the folder pane calls it; empty: [DavAccountSettings::email].
+    pub display_name: String,
+    /// The name the services know the owner by; empty: the account's name.
+    pub username: String,
+    pub password: String,
+    /// The `https://` addresses of its CalDAV homes; empty: no calendars.
+    pub calendar_homes: Vec<String>,
+    /// The `https://` addresses of its CardDAV homes; empty: no address books.
+    pub contact_homes: Vec<String>,
+}
+
+/// An account's settings as the phone's Edit form reads them out: its address and names, its
+/// mail servers (empty for an account kept in step by a provider's API), and an Exchange server
+/// account's Exchange Web Services address. The password is never here.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AccountSettings {
+    pub email: String,
+    pub display_name: String,
+    pub username: String,
+    pub incoming: Option<MailServer>,
+    pub outgoing: Option<MailServer>,
+    /// An Exchange server account's Exchange Web Services address; empty for another.
+    pub url: String,
+    /// A CalDAV and CardDAV account's homes (or another account's services); empty for none.
+    pub calendar_homes: Vec<String>,
+    pub contact_homes: Vec<String>,
+    /// The name the calendar and contacts services know the owner by; empty: the account's login.
+    pub dav_username: String,
+    /// The SHA-256 fingerprint of the one certificate trusted for these services besides the
+    /// system's; empty when none is.
+    pub dav_trusted: String,
+    /// Whether the password for these services is not the account's own.
+    pub dav_separate_password: bool,
+}
+
 /// What the sign-ins of a core hold: the host's (where the redirect lands, and the one that is
 /// under way), and for the tests a token server and a page of their own.
 #[derive(Default)]
 pub(crate) struct SignIns {
     host: signin::SignIns,
+    /// The Linchange approval being waited for, when one is: what Cancel sets.
+    linchange: Mutex<Option<Arc<AtomicBool>>>,
     /// A token server and a page of the tests' own, for a sign-in at them (never in a build that
     /// isn't a test's: nothing sets it).
     #[cfg(test)]
@@ -162,8 +259,97 @@ impl Shed for Checked {
     }
 }
 
+/// (An approval is small, and one at a time.)
+impl Shed for Approval {
+    fn weight(&self) -> Weight {
+        Weight::Actionable
+    }
+}
+
 fn failed(reason: &str) -> SignInOutcome {
     SignInOutcome::Failed { reason: reason.to_string() }
+}
+
+/// What waiting for a Linchange application password came to.
+enum Approval {
+    /// The application password, the mail host it was approved for, and the calendar and contact
+    /// homes that host names (empty when it names none).
+    Approved {
+        password: String,
+        host: String,
+        calendar_homes: Vec<String>,
+        contact_homes: Vec<String>,
+    },
+    NoBrowser,
+    Cancelled,
+    TimedOut,
+    Failed(String),
+}
+
+impl Approval {
+    fn of(error: NetError) -> Approval {
+        match error {
+            NetError::SignInCancelled => Approval::Cancelled,
+            NetError::SignInTimedOut => Approval::TimedOut,
+            other => Approval::Failed(other.said().to_string()),
+        }
+    }
+}
+
+/// Linchange's web origin from what the owner typed: the host (or the `https://` origin), checked
+/// as text only. Plain `http` is never taken: a sign-in page and an application password go over
+/// TLS.
+pub(crate) fn linchange_origin(server: &str) -> Option<String> {
+    let text = server.trim().trim_end_matches('/');
+    let host = text.strip_prefix("https://").unwrap_or(text);
+    let usable = !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+    usable.then(|| format!("https://{host}"))
+}
+
+/// The host in a Linchange origin, without the web port: mail is read at the servers' own 993 and
+/// 587, and a name with a port in it is no name to look up (`mail.example.org:8443`).
+pub(crate) fn linchange_mail_host(origin: &str) -> Option<String> {
+    let authority = origin.trim().strip_prefix("https://")?;
+    let host = match authority.strip_prefix('[') {
+        // An IPv6 literal keeps its address and loses the brackets and the port.
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+/// Whether `origin` is the `mail.<domain>` the Add Account form guesses for an address: the DNS is
+/// then asked for the domain's mail exchangers instead, as the desktop app's discovery does.
+pub(crate) fn linchange_is_guess(email: &str, origin: &str) -> bool {
+    let Some((_, domain)) = email.rsplit_once('@') else { return false };
+    mailcraft_model::provider::linchange_for_domain(domain)
+        .is_some_and(|preset| origin.trim_end_matches('/').eq_ignore_ascii_case(&format!("https://{}", preset.incoming.host)))
+}
+
+/// The web origin and the mail host of a Linchange account: what the owner named, or, for the
+/// form's guess (or no server at all), the domain's first mail exchanger — the server the desktop
+/// app's discovery takes, since Linchange is self-hosted and `mail.<domain>` need not exist.
+/// Blocks on the DNS; runs on the approval's own thread.
+pub(crate) fn linchange_target(email: &str, server: &str) -> Option<(String, String)> {
+    let typed = linchange_origin(server);
+    let guessed = typed.as_deref().is_none_or(|origin| linchange_is_guess(email, origin));
+    let origin = if guessed {
+        email
+            .rsplit_once('@')
+            .map(|(_, domain)| domain.to_ascii_lowercase())
+            .and_then(|domain| mailcraft_net::lookup_mx(&domain).ok())
+            .and_then(|exchangers| exchangers.into_iter().find_map(|host| mailcraft_model::provider::linchange(&host)))
+            .map(|preset| format!("https://{}", preset.incoming.host))
+            .or(typed)
+    } else {
+        typed
+    }?;
+    let host = linchange_mail_host(&origin)?;
+    Some((origin, host))
 }
 
 fn not_granted(reason: &str) -> PermissionOutcome {
@@ -477,27 +663,539 @@ impl Core {
             .map_err(|_| CoreError::Failed { reason: "the address of the approval page could not be made".to_string() })
     }
 
+    /// Add a Linchange account. The account password and its second factor are typed into
+    /// Linchange's own page in the system browser; MailCraft only waits for the application
+    /// password that page creates for this phone, and uses it as the account's password for IMAP
+    /// and SMTP. `server` is the Linchange web origin or its host (`mail.example.org`), or empty
+    /// (or the form's own `mail.<domain>` guess) to take the domain's mail exchanger, as the
+    /// desktop app does; `description` is what the account page shows for the credential. Call
+    /// [`Core::cancel_linchange_sign_in`] to stop waiting.
+    pub async fn add_linchange_account(
+        &self,
+        email: String,
+        display_name: String,
+        server: String,
+        description: String,
+    ) -> Result<LinchangeOutcome, CoreError> {
+        let email: String = email.trim().chars().take(mailcraft_model::MAX_ADDRESS).collect();
+        if !mailcraft_model::is_valid_email(&email) {
+            return Ok(LinchangeOutcome::Failed { reason: "the account's address isn't an e-mail address".to_string() });
+        }
+        // A server the owner cleared is the form's guess: the DNS finds it (below). What is typed
+        // must be an `https://` origin or a host, never plain `http`.
+        if !server.trim().is_empty() && linchange_origin(&server).is_none() {
+            return Ok(LinchangeOutcome::Failed { reason: "the Linchange server's address can't be used".to_string() });
+        }
+        if self.closing.load(Ordering::Acquire) {
+            return Err(CoreError::Cancelled);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut open = self.signins.linchange.lock().unwrap_or_else(PoisonError::into_inner);
+            if open.is_some() {
+                return Ok(LinchangeOutcome::Failed { reason: "a Linchange approval is already open".to_string() });
+            }
+            *open = Some(cancel.clone());
+        }
+        // The approval reaches the server and opens a page: on a thread of its own, never here.
+        let platform = self.platform.clone();
+        let reply = Queue::<Approval>::new();
+        let job_reply = reply.clone();
+        let description: String = description.trim().chars().take(200).collect();
+        let job_email = email.clone();
+        let job = move || {
+            // The form's `mail.<domain>` guess (or a cleared server) is the domain's mail
+            // exchanger's, found here, since a self-hosted Linchange need not have `mail.<domain>`.
+            let Some((origin, host)) = linchange_target(&job_email, &server) else {
+                job_reply.push(Approval::Failed("the Linchange server couldn't be found for this address".to_string()));
+                return;
+            };
+            let approval = match mailcraft_net::start_linchange_app_token(&origin, &description) {
+                Ok(grant) => {
+                    let url = grant.verification_url.clone();
+                    if platform.open_sign_in_page(url).is_err() {
+                        Approval::NoBrowser
+                    } else {
+                        match mailcraft_net::finish_linchange_app_token(&origin, &grant, &cancel) {
+                            Ok(password) => {
+                                // Its calendars and address books are on the same server: found
+                                // from the mail host alone, with the password the page just made,
+                                // so that the account is added with them and works at once.
+                                let found = mailcraft_net::dav_find::find_linchange_homes(&job_email, &host, &password);
+                                let (calendar_homes, contact_homes) = found.map(|f| (f.calendar_homes, f.contact_homes)).unwrap_or_default();
+                                Approval::Approved { password, host, calendar_homes, contact_homes }
+                            }
+                            Err(why) => Approval::of(why),
+                        }
+                    }
+                }
+                Err(why) => Approval::of(why),
+            };
+            job_reply.push(approval);
+        };
+        let spawned = std::thread::Builder::new().name("mailcraft-linchange".to_string()).spawn(job);
+        let approval = if spawned.is_err() {
+            Approval::Failed("the Linchange approval couldn't be started".to_string())
+        } else {
+            reply.next().await.unwrap_or(Approval::Failed("the Linchange approval stopped unexpectedly".to_string()))
+        };
+        self.signins.linchange.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let (password, host, calendar_homes, contact_homes) = match approval {
+            Approval::Approved { password, host, calendar_homes, contact_homes } => (password, host, calendar_homes, contact_homes),
+            Approval::NoBrowser => return Ok(LinchangeOutcome::NoBrowser),
+            Approval::Cancelled => return Ok(LinchangeOutcome::Cancelled),
+            Approval::TimedOut => return Ok(LinchangeOutcome::TimedOut),
+            Approval::Failed(reason) => return Ok(LinchangeOutcome::Failed { reason }),
+        };
+        // The application password is the account's password for its mail servers. Nothing of the
+        // account password or the second factor is ever here: it was typed on Linchange's page.
+        let settings = ImapAccountSettings {
+            email: email.clone(),
+            display_name: display_name.trim().chars().take(254).collect(),
+            username: email.clone(),
+            password,
+            incoming: MailServer { host: host.clone(), port: 993, security: "tls".to_string() },
+            outgoing: MailServer { host, port: 587, security: "starttls".to_string() },
+        };
+        match self.add_imap_account(settings).await {
+            Ok(account) => {
+                // What the server named for its calendars and address books, so that the phone's
+                // own Calendar and Contacts apps see them too. A server that named none (or homes
+                // the engine won't take) leaves the account with its mail only, as before.
+                if !calendar_homes.is_empty() || !contact_homes.is_empty() {
+                    let dav = json!({"id": account, "calendarHomes": calendar_homes, "contactHomes": contact_homes});
+                    let _ = self.call(move |s| s.run("account.davSet", &dav).map(|_| ()).map_err(CoreError::from)).await;
+                }
+                let name = if display_name.trim().is_empty() { email.clone() } else { display_name.trim().to_string() };
+                Ok(LinchangeOutcome::SignedIn { account, email, name })
+            }
+            Err(CoreError::BadRequest { reason } | CoreError::Failed { reason }) => Ok(LinchangeOutcome::Failed { reason }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Call off the Linchange approval that is open, if one is: it ends as `Cancelled`.
+    pub fn cancel_linchange_sign_in(&self) {
+        if let Some(cancel) = self.signins.linchange.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Add a mail account that signs in with a password: IMAP to read, SMTP to send. The
+    /// account is checked by the engine (its address, its servers), and its password is kept in
+    /// memory for this session and, when the owner lets sign-ins be remembered, in the phone's
+    /// secure store. Nothing is fetched here: the caller's first Send/Receive does that.
+    pub async fn add_imap_account(&self, settings: ImapAccountSettings) -> Result<u64, CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let email = settings.email.trim().chars().take(254).collect::<String>();
+            if email.is_empty() {
+                return Err(CoreError::BadRequest { reason: "the account's address is empty".to_string() });
+            }
+            if settings.password.is_empty() || settings.password.len() > 1024 {
+                return Err(CoreError::BadRequest { reason: "the account's password is empty or too long".to_string() });
+            }
+            let server = |server: &MailServer| {
+                json!({"host": server.host.trim().chars().take(255).collect::<String>(), "port": server.port, "security": server.security.trim()})
+            };
+            let username = if settings.username.trim().is_empty() { email.clone() } else { settings.username.trim().to_string() };
+            let mut params = json!({
+                "email": email,
+                "username": username,
+                "password": settings.password.clone(),
+                "incoming": server(&settings.incoming),
+                "outgoing": server(&settings.outgoing),
+                "auth": "password",
+                "kind": "imap",
+            });
+            if !settings.display_name.trim().is_empty() {
+                params["displayName"] = json!(settings.display_name.trim().chars().take(254).collect::<String>());
+            }
+            let id = s.run("account.add", &params)?.get("id").and_then(Value::as_u64).ok_or_else(|| CoreError::Failed {
+                reason: "the account was added but the core didn't say which".to_string(),
+            })?;
+            let account = s.mailbox.account(id).cloned().ok_or_else(|| CoreError::Failed {
+                reason: "the account was added but is not in the mailbox".to_string(),
+            })?;
+            sync.keep_password(id, settings.password.clone());
+            if remember
+                && let Ok(Some(store)) = platform.secrets()
+            {
+                // (A store that refuses doesn't undo the account: the password stays in memory
+                // for this session, and the owner is asked again at the next start.)
+                let _ = store.set(mailcraft_host::secrets::secret_key("password", &account), settings.password);
+            }
+            Ok(id)
+        })
+        .await
+    }
+
+    /// Add an Exchange server account: Exchange Web Services for its mail, calendars and address
+    /// books. Its password is kept in memory for this session and, when the owner lets sign-ins
+    /// be remembered, in the phone's secure store. Nothing is read here: the caller's Send/Receive
+    /// does that.
+    pub async fn add_exchange_account(&self, settings: ExchangeAccountSettings) -> Result<u64, CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let email = settings.email.trim().chars().take(254).collect::<String>();
+            if email.is_empty() {
+                return Err(CoreError::BadRequest { reason: "the account's address is empty".to_string() });
+            }
+            if settings.password.is_empty() || settings.password.len() > 1024 {
+                return Err(CoreError::BadRequest { reason: "the account's password is empty or too long".to_string() });
+            }
+            let url = settings.url.trim().to_string();
+            if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")) {
+                return Err(CoreError::BadRequest { reason: "the server's address is an https:// address".to_string() });
+            }
+            let server = mailcraft_model::EwsServer { url: url.clone(), ..Default::default() };
+            if server.host().is_some_and(mailcraft_model::is_exchange_online) {
+                return Err(CoreError::BadRequest { reason: "this server is Microsoft's: add it as a Microsoft account".to_string() });
+            }
+            let username = if settings.username.trim().is_empty() { email.clone() } else { settings.username.trim().to_string() };
+            let mut params = json!({
+                "email": email,
+                "username": username,
+                "auth": "password",
+                "kind": "exchange",
+                "ews": {"url": url, "username": username},
+            });
+            if !settings.display_name.trim().is_empty() {
+                params["displayName"] = json!(settings.display_name.trim().chars().take(254).collect::<String>());
+            }
+            let id = s
+                .run("account.add", &params)?
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| CoreError::Failed { reason: "the account was added but the core didn't say which".to_string() })?;
+            let account = s
+                .mailbox
+                .account(id)
+                .cloned()
+                .ok_or_else(|| CoreError::Failed { reason: "the account was added but is not in the mailbox".to_string() })?;
+            sync.keep_password(id, settings.password.clone());
+            if remember && let Ok(Some(store)) = platform.secrets() {
+                let _ = store.set(mailcraft_host::secrets::secret_key("password", &account), settings.password);
+            }
+            Ok(id)
+        })
+        .await
+    }
+
+    /// Add a CalDAV and CardDAV account: calendars and address books alone, with no mail. The homes
+    /// are checked as text by the engine (they must be `https://`), and the password is kept in
+    /// memory for this session and, when the owner lets sign-ins be remembered, in the phone's
+    /// secure store, once for each origin its homes are on. Nothing is fetched here: the
+    /// calendar's job does that.
+    pub async fn add_dav_account(&self, settings: DavAccountSettings) -> Result<u64, CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let email = checked_dav_name(&settings.email)?;
+            let (calendar_homes, contact_homes) = checked_dav_homes(&settings)?;
+            if settings.password.is_empty() || settings.password.len() > 1024 {
+                return Err(CoreError::BadRequest { reason: "the account's password is empty or too long".to_string() });
+            }
+            let username = settings.username.trim().chars().take(254).collect::<String>();
+            let display = settings.display_name.trim().chars().take(254).collect::<String>();
+            let mut params = json!({
+                "email": email,
+                "kind": "dav",
+                "auth": "password",
+                "username": if username.is_empty() { email.clone() } else { username },
+                "dav": {"calendarHomes": calendar_homes, "contactHomes": contact_homes, "separatePassword": true},
+            });
+            if !display.is_empty() {
+                params["displayName"] = json!(display);
+            }
+            let id = s
+                .run("account.add", &params)?
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| CoreError::Failed { reason: "the account was added but the core didn't say which".to_string() })?;
+            let account = s
+                .mailbox
+                .account(id)
+                .cloned()
+                .ok_or_else(|| CoreError::Failed { reason: "the account was added but is not in the mailbox".to_string() })?;
+            keep_dav_password(sync.as_ref(), platform.as_ref(), &account, &settings.password, remember);
+            Ok(id)
+        })
+        .await
+    }
+
+    /// Change a CalDAV and CardDAV account's settings: its name, its homes and the name that signs
+    /// in, and its password when one is given (an empty one keeps the password it has). What was
+    /// kept of another server is forgotten with it. Nothing is read from the server here.
+    pub async fn edit_dav_account(&self, account: u64, settings: DavAccountSettings) -> Result<(), CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let before =
+                s.mailbox.account(account).cloned().ok_or_else(|| CoreError::BadRequest { reason: "there is no such account".to_string() })?;
+            if before.kind != AccountKind::Dav {
+                return Err(CoreError::BadRequest { reason: "this account isn't a CalDAV and CardDAV account".to_string() });
+            }
+            let email = checked_dav_name(&settings.email)?;
+            let (calendar_homes, contact_homes) = checked_dav_homes(&settings)?;
+            let username = settings.username.trim().chars().take(254).collect::<String>();
+            let params = json!({
+                "id": account,
+                "email": email,
+                "displayName": settings.display_name.trim().chars().take(254).collect::<String>(),
+                "username": username,
+            });
+            s.run("account.edit", &params).map_err(CoreError::from)?;
+            // (What was kept of another server, or for homes that went, is forgotten with it; and
+            // the settings the next read is made under are this session's own generation.)
+            let trusted = before.dav.as_ref().map(|server| server.trusted.clone()).unwrap_or_default();
+            s.run(
+                "account.davSet",
+                &json!({
+                    "id": account,
+                    "calendarHomes": calendar_homes,
+                    "contactHomes": contact_homes,
+                    "username": settings.username.trim(),
+                    "separatePassword": true,
+                    "trusted": trusted,
+                }),
+            )
+            .map_err(CoreError::from)?;
+            let after = s
+                .mailbox
+                .account(account)
+                .cloned()
+                .ok_or_else(|| CoreError::Failed { reason: "the account was changed but is not in the mailbox".to_string() })?;
+            // A password the owner gave is kept for every origin the homes are on.
+            if !settings.password.is_empty() {
+                keep_dav_password(sync.as_ref(), platform.as_ref(), &after, &settings.password, remember);
+            }
+            // (A store that refuses holds nothing; the password stays in memory for this session.)
+            let gone: Vec<String> = mailcraft_host::secrets::dav_secret_keys(&before)
+                .into_iter()
+                .filter(|key| !mailcraft_host::secrets::dav_secret_keys(&after).contains(key))
+                .collect();
+            if let Ok(Some(store)) = platform.secrets() {
+                for key in gone {
+                    let _ = store.delete(key);
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// An account's settings, for the Edit form: its address and names, its servers, and an
+    /// Exchange server account's Exchange Web Services address. Never its password.
+    pub async fn account_settings(&self, account: u64) -> Result<AccountSettings, CoreError> {
+        self.call(move |s| {
+            let a = s.mailbox.account(account).ok_or_else(|| CoreError::BadRequest { reason: "there is no such account".to_string() })?;
+            let server = |server: &Option<mailcraft_model::Server>| {
+                server.as_ref().map(|server| MailServer {
+                    host: server.host.clone(),
+                    port: server.port,
+                    security: match server.security {
+                        mailcraft_model::Security::Tls => "tls",
+                        mailcraft_model::Security::StartTls => "starttls",
+                        mailcraft_model::Security::None => "none",
+                    }
+                    .to_string(),
+                })
+            };
+            Ok(AccountSettings {
+                email: a.email.clone(),
+                display_name: a.display_name.clone(),
+                username: a.username.clone(),
+                incoming: server(&a.incoming),
+                outgoing: server(&a.outgoing),
+                url: a.ews.as_ref().map(|server| server.url.clone()).unwrap_or_default(),
+                calendar_homes: a.dav.as_ref().map(|dav| dav.calendar_homes.clone()).unwrap_or_default(),
+                contact_homes: a.dav.as_ref().map(|dav| dav.contact_homes.clone()).unwrap_or_default(),
+                dav_username: a.dav.as_ref().map(|dav| dav.username.clone()).unwrap_or_default(),
+                dav_trusted: a.dav.as_ref().map(|dav| dav.trusted.clone()).unwrap_or_default(),
+                dav_separate_password: a.dav.as_ref().is_some_and(|dav| dav.separate_password),
+            })
+        })
+        .await
+    }
+
+    /// Try an IMAP account's servers and password before it is added or changed: the host opens
+    /// the connection and signs in, and answers what the server said (never the password). The
+    /// account is not touched.
+    pub async fn check_imap_account(&self, settings: ImapAccountSettings) -> Result<(), CoreError> {
+        let (email, username, password) = checked_password(&settings)?;
+        let incoming = model_server(&settings.incoming)?;
+        let outgoing = model_server(&settings.outgoing)?;
+        let account = mailcraft_model::Account {
+            email,
+            name: String::new(),
+            username,
+            kind: AccountKind::Imap,
+            incoming: Some(incoming),
+            outgoing: Some(outgoing),
+            ..Default::default()
+        };
+        let answer = Queue::<Result<(), String>>::new();
+        let sender = answer.clone();
+        let spawned = std::thread::Builder::new().name("mailcraft-check".to_string()).spawn(move || {
+            sender.push(mailcraft_net::test_account(&account, &password).map_err(|e| e.said().to_string()));
+        });
+        if spawned.is_err() {
+            return Err(CoreError::Failed { reason: "the check for the account couldn't be started".to_string() });
+        }
+        match answer.next().await {
+            Some(Ok(())) => Ok(()),
+            Some(Err(why)) => Err(CoreError::Failed { reason: why }),
+            None => Err(CoreError::Failed { reason: "the check for the account stopped unexpectedly".to_string() }),
+        }
+    }
+
+    /// Change an IMAP account's settings: its address, names and servers, and its password when
+    /// one is given (an empty one keeps the password it has). The password is kept in memory for
+    /// this session and, when the owner lets sign-ins be remembered, in the phone's secure store
+    /// under the account's new address. Nothing is read from the server here.
+    pub async fn edit_imap_account(&self, account: u64, settings: ImapAccountSettings) -> Result<(), CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let before =
+                s.mailbox.account(account).cloned().ok_or_else(|| CoreError::BadRequest { reason: "there is no such account".to_string() })?;
+            if before.kind != AccountKind::Imap {
+                return Err(CoreError::BadRequest { reason: "this account isn't an IMAP account".to_string() });
+            }
+            let email = settings.email.trim().chars().take(254).collect::<String>();
+            if email.is_empty() {
+                return Err(CoreError::BadRequest { reason: "the account's address is empty".to_string() });
+            }
+            let params = json!({
+                "id": account,
+                "email": email,
+                "displayName": settings.display_name.trim().chars().take(254).collect::<String>(),
+                "username": if settings.username.trim().is_empty() { email } else { settings.username.trim().chars().take(254).collect::<String>() },
+                "incoming": server_json(&settings.incoming),
+                "outgoing": server_json(&settings.outgoing),
+            });
+            s.run("account.edit", &params).map_err(CoreError::from)?;
+            let after = s
+                .mailbox
+                .account(account)
+                .cloned()
+                .ok_or_else(|| CoreError::Failed { reason: "the account was changed but is not in the mailbox".to_string() })?;
+            keep_changed_password(sync.as_ref(), platform.as_ref(), &before, &after, &settings.password, remember);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Change an Exchange server account's settings: its address, names and Exchange Web
+    /// Services address, and its password when one is given (an empty one keeps the one it has).
+    pub async fn edit_exchange_account(&self, account: u64, settings: ExchangeAccountSettings) -> Result<(), CoreError> {
+        let sync = self.sync.clone();
+        let platform = self.platform.clone();
+        let remember = sync.remembers();
+        self.call(move |s| {
+            let before =
+                s.mailbox.account(account).cloned().ok_or_else(|| CoreError::BadRequest { reason: "there is no such account".to_string() })?;
+            if before.kind != AccountKind::Exchange {
+                return Err(CoreError::BadRequest { reason: "this account isn't an Exchange server account".to_string() });
+            }
+            let email = settings.email.trim().chars().take(254).collect::<String>();
+            if email.is_empty() {
+                return Err(CoreError::BadRequest { reason: "the account's address is empty".to_string() });
+            }
+            let url = settings.url.trim().to_string();
+            if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")) {
+                return Err(CoreError::BadRequest { reason: "the server's address is an https:// address".to_string() });
+            }
+            let username = if settings.username.trim().is_empty() { email.clone() } else { settings.username.trim().to_string() };
+            let mut ews = json!({"url": url, "username": username});
+            // (A certificate the owner already trusted for this account stays trusted.)
+            if let Some(trusted) = before.ews.as_ref().map(|server| server.trusted.clone()).filter(|trusted| !trusted.is_empty()) {
+                ews["trusted"] = json!(trusted);
+            }
+            let params = json!({
+                "id": account,
+                "email": email,
+                "displayName": settings.display_name.trim().chars().take(254).collect::<String>(),
+                "username": username,
+                "ews": ews,
+            });
+            s.run("account.edit", &params).map_err(CoreError::from)?;
+            let after = s
+                .mailbox
+                .account(account)
+                .cloned()
+                .ok_or_else(|| CoreError::Failed { reason: "the account was changed but is not in the mailbox".to_string() })?;
+            keep_changed_password(sync.as_ref(), platform.as_ref(), &before, &after, &settings.password, remember);
+            Ok(())
+        })
+        .await
+    }
+
     /// Remove an account: its mail and what is kept for it on this phone (`account.remove`), and
     /// its sign-in from the platform's credential store. Nothing on the server is touched. The
     /// sign-in is removed only once the account is.
     pub async fn remove_account(&self, account: u64) -> Result<(), CoreError> {
-        let email = self.email_of(account).await?;
         // One job: the account goes and, when no other account has its address, so does its sign-in,
         // whatever becomes of the caller (a shutdown between two calls would leave the credential).
-        let platform = self.native.clone();
+        let native = self.native.clone();
+        let platform = self.platform.clone();
         let sync = self.sync.clone();
         self.call(move |s| {
+            let before = s.mailbox.account(account).cloned();
+            let email = before.as_ref().map(|a| a.email.clone()).unwrap_or_default();
             s.run("account.remove", &json!({"id": account})).map_err(CoreError::from)?;
             // What was being fetched for it is called off, and nothing it brings is taken in.
             sync.cancel_fetches(Some(account));
+            sync.forget_password(account);
+            sync.forget_dav_passwords(account);
             // (Nothing else of the account's is held under its address: a mailbox with another account
             // of the same address keeps it.)
             let still = s.mailbox.accounts.iter().any(|a| a.kind == AccountKind::Microsoft && a.email.trim().eq_ignore_ascii_case(&email));
+            let microsoft = before.as_ref().is_none_or(|a| a.kind == AccountKind::Microsoft);
             // (The account stays removed when the store refuses: the owner is told its sign-in is still kept.)
-            if !still && signin::forget(platform.as_ref(), &email).is_err() {
+            if microsoft && !still && signin::forget(native.as_ref(), &email).is_err() {
                 return Err(CoreError::Failed {
                     reason: "the account was removed, but its sign-in couldn't be removed from this phone's secure store".to_string(),
                 });
+            }
+            // A calendar and contacts account's passwords are kept per origin: each goes unless
+            // another account still names the same origin and address.
+            if let Some(before) = before.as_ref() {
+                for key in mailcraft_host::secrets::dav_secret_keys(before) {
+                    let still = s.mailbox.accounts.iter().any(|a| mailcraft_host::secrets::dav_secret_keys(a).contains(&key));
+                    if !still
+                        && let Ok(Some(store)) = platform.secrets()
+                        && store.delete(key).is_err()
+                    {
+                        return Err(CoreError::Failed {
+                            reason:
+                                "the account was removed, but its calendar and contacts password couldn't be removed from this phone's secure store"
+                                    .to_string(),
+                        });
+                    }
+                }
+            }
+            // An account that signed in with a password keeps it under a name of its own; another
+            // account with the same servers and address still needs it.
+            if let Some(before) = before.filter(|a| a.kind != AccountKind::Microsoft) {
+                let key = mailcraft_host::secrets::secret_key("password", &before);
+                let still = s.mailbox.accounts.iter().any(|a| mailcraft_host::secrets::secret_key("password", a) == key);
+                if !still
+                    && let Ok(Some(store)) = platform.secrets()
+                    && store.delete(key).is_err()
+                {
+                    return Err(CoreError::Failed {
+                        reason: "the account was removed, but its password couldn't be removed from this phone's secure store".to_string(),
+                    });
+                }
             }
             Ok(())
         })
@@ -543,5 +1241,131 @@ impl Core {
             Some(address) => Ok(Ok((address, tokens))),
             None => Ok(Err(failed("Microsoft didn't say which account signed in"))),
         }
+    }
+}
+
+/// What the add and check forms must say: the address, the name the servers know, and a password.
+/// A CalDAV and CardDAV account's name: an address, or any other name that isn't empty.
+fn checked_dav_name(name: &str) -> Result<String, CoreError> {
+    let name: String = name.trim().chars().take(254).collect();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(CoreError::BadRequest { reason: "the account needs a name: an e-mail address, or any other name that isn't empty".to_string() });
+    }
+    Ok(name)
+}
+
+/// The homes the form gives, checked as text: each an `https://` home the model takes, at most
+/// [`DavServer::MAX_HOMES`] of each kind, and at least one in all.
+fn checked_dav_homes(settings: &DavAccountSettings) -> Result<(Vec<String>, Vec<String>), CoreError> {
+    let clean = |homes: &[String]| -> Result<Vec<String>, CoreError> {
+        if homes.len() > mailcraft_model::DavServer::MAX_HOMES {
+            return Err(CoreError::BadRequest {
+                reason: format!("there are at most {} addresses of each kind", mailcraft_model::DavServer::MAX_HOMES),
+            });
+        }
+        let mut out: Vec<String> = Vec::new();
+        for home in homes {
+            let home: String = home.trim().chars().take(mailcraft_model::DavServer::MAX_ADDRESS).collect();
+            if home.is_empty() {
+                continue;
+            }
+            mailcraft_model::DavServer::check_home(&home)
+                .map_err(|why| CoreError::BadRequest { reason: format!("a calendar or contacts address {why}") })?;
+            if !out.contains(&home) {
+                out.push(home);
+            }
+        }
+        Ok(out)
+    };
+    let calendar = clean(&settings.calendar_homes)?;
+    let contacts = clean(&settings.contact_homes)?;
+    if calendar.is_empty() && contacts.is_empty() {
+        return Err(CoreError::BadRequest { reason: "type at least one calendar or contacts address".to_string() });
+    }
+    Ok((calendar, contacts))
+}
+
+/// Hold a DAV account's password for every origin its homes are on: in memory for this session,
+/// and in the credential store when the owner lets sign-ins be remembered.
+fn keep_dav_password(
+    sync: &crate::sync::SyncHost,
+    platform: &dyn crate::platform::Platform,
+    account: &mailcraft_model::Account,
+    password: &str,
+    remember: bool,
+) {
+    let Some(dav) = account.dav.as_ref() else { return };
+    for origin in dav.home_origins() {
+        sync.keep_dav_password(account.id, origin.clone(), password.to_string());
+        if remember
+            && let Ok(Some(store)) = platform.secrets()
+            && let Some(key) = mailcraft_host::secrets::dav_secret_key(account, &origin)
+        {
+            let _ = store.set(key, password.to_string());
+        }
+    }
+}
+
+fn checked_password(settings: &ImapAccountSettings) -> Result<(String, String, String), CoreError> {
+    let email = settings.email.trim().chars().take(254).collect::<String>();
+    if email.is_empty() {
+        return Err(CoreError::BadRequest { reason: "the account's address is empty".to_string() });
+    }
+    if settings.password.is_empty() || settings.password.len() > 1024 {
+        return Err(CoreError::BadRequest { reason: "the account's password is empty or too long".to_string() });
+    }
+    let username = if settings.username.trim().is_empty() { email.clone() } else { settings.username.trim().chars().take(254).collect::<String>() };
+    Ok((email, username, settings.password.clone()))
+}
+
+/// A server of the form as the model has it.
+fn model_server(server: &MailServer) -> Result<mailcraft_model::Server, CoreError> {
+    let host = server.host.trim().chars().take(255).collect::<String>();
+    if host.is_empty() {
+        return Err(CoreError::BadRequest { reason: "the server's address is empty".to_string() });
+    }
+    let security = mailcraft_model::Security::parse(&server.security)
+        .ok_or_else(|| CoreError::BadRequest { reason: "a server is encrypted from the first byte (tls) or with STARTTLS (starttls)".to_string() })?;
+    Ok(mailcraft_model::Server { host, port: server.port, security })
+}
+
+fn server_json(server: &MailServer) -> Value {
+    json!({
+        "host": server.host.trim().chars().take(255).collect::<String>(),
+        "port": server.port,
+        "security": server.security.trim(),
+    })
+}
+
+/// Keep the password an edit brought, under the account's new address: in memory for this
+/// session, and in the store when the owner lets sign-ins be remembered. A password the edit
+/// didn't give is the one the account has, kept as it was (the account's address may have
+/// changed, and the key with it). The old key is removed when the address changed.
+fn keep_changed_password(
+    sync: &crate::sync::SyncHost,
+    platform: &dyn crate::platform::Platform,
+    before: &mailcraft_model::Account,
+    after: &mailcraft_model::Account,
+    given: &str,
+    remember: bool,
+) {
+    let old_key = mailcraft_host::secrets::secret_key("password", before);
+    let new_key = mailcraft_host::secrets::secret_key("password", after);
+    let password = if given.is_empty() {
+        sync.password(after.id)
+            .or_else(|| if remember { platform.secrets().ok().flatten().and_then(|store| store.get(old_key.clone()).ok().flatten()) } else { None })
+    } else {
+        Some(given.to_string())
+    };
+    if let Some(password) = password.filter(|password| !password.is_empty()) {
+        sync.keep_password(after.id, password.clone());
+        if remember && let Ok(Some(store)) = platform.secrets() {
+            let _ = store.set(new_key.clone(), password);
+        }
+    }
+    if old_key != new_key
+        && let Ok(Some(store)) = platform.secrets()
+    {
+        let _ = store.delete(old_key);
     }
 }

@@ -131,6 +131,26 @@ fn only_an_account_with_a_server_of_its_own_may_have_one() {
         .as_u64()
         .unwrap();
     assert!(s.run("account.davSet", &json!({"id": jmap, "calendarHomes": ["https://dav.example.org/"]})).is_ok());
+    // An account of calendars and address books alone is one, of course.
+    let books = s
+        .run("account.add", &json!({"email": "calendars@example.org", "kind": "dav", "dav": {"calendarHomes": ["https://dav.example.org/"]}}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(s.mailbox.account(books).unwrap().dav.is_some(), "its own servers are kept");
+    // An Exchange server account's calendars, books and to-dos come from the Exchange server
+    // itself (#252): there is no calendar server to set up beside it.
+    let ews = s
+        .run(
+            "account.add",
+            &json!({"email": "ada@corp.example.org", "kind": "exchange", "ews": {"url": "https://mail.corp.example.org/EWS/Exchange.asmx"}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let said = s.run("account.davSet", &json!({"id": ews, "calendarHomes": ["https://dav.example.org/"]}));
+    assert!(matches!(said, Err(CmdError::Failed(_))), "{said:?}");
+    assert!(s.mailbox.account(ews).unwrap().dav.is_none(), "nothing was kept for it");
 }
 
 #[test]
@@ -194,20 +214,63 @@ fn the_settings_survive_the_mailbox_file() {
 fn an_account_that_only_lives_here_has_no_server_to_keep() {
     let (mut s, id) = session();
     set(&mut s, id);
-    s.run("account.edit", &json!({"id": id, "incoming": null, "outgoing": null})).unwrap();
+    s.run("account.edit", &json!({"id": id, "incoming": null, "outgoing": null, "dav": null})).unwrap();
     let a = s.mailbox.account(id).unwrap();
     assert_eq!(a.kind, AccountKind::Local);
     assert!(a.dav.is_none());
 }
 
-/// An Exchange server account's calendar servers always have a password of their own: its mail
-/// password is never theirs, whatever the command was asked (#1971).
+/// An Exchange server account has no calendar and contacts server of its own to set up: its
+/// calendars, books and to-dos are the Exchange server's own (#252). Servers its mailbox file kept
+/// are read as having a password of their own: its mail password never goes to them (#1971).
 #[test]
-fn an_exchange_server_accounts_servers_always_have_their_own_password() {
+fn an_exchange_server_account_has_no_calendar_server_to_set_up() {
     let (mut s, id) = session();
     s.mailbox.account_mut(id).unwrap().kind = AccountKind::Exchange;
-    s.run("account.davSet", &json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"], "separatePassword": false})).unwrap();
-    assert!(s.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
+    let said = s.run("account.davSet", &json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"], "separatePassword": false}));
+    assert!(matches!(said, Err(CmdError::Failed(_))), "{said:?}");
+    assert!(s.mailbox.account(id).unwrap().dav.is_none(), "nothing was kept for it");
+    // One its mailbox file still names is never signed in to with the account's mail password.
+    s.mailbox.account_mut(id).unwrap().dav =
+        Some(mailcraft_model::DavServer { calendar_homes: vec!["https://dav.example.org/cal/ada/".into()], ..Default::default() });
+    assert!(s.mailbox.account(id).unwrap().dav_own_password(), "they always have a password of their own");
+    assert!(!s.mailbox.account(id).unwrap().dav_may_use_mail_password("https://dav.example.org"), "the mail password is never sent there");
+}
+
+#[test]
+fn a_mail_account_that_loses_its_mail_servers_keeps_its_calendars_and_contacts() {
+    let (mut s, id) = session();
+    set(&mut s, id);
+    s.run("account.edit", &json!({"id": id, "incoming": null, "outgoing": null})).unwrap();
+    let a = s.mailbox.account(id).unwrap();
+    assert_eq!(a.kind, AccountKind::Dav);
+    assert!(a.dav.is_some());
+    assert!(s.mailbox.folders.iter().all(|folder| folder.account != id), "it has no mail folders");
+}
+
+#[test]
+fn a_calendars_and_contacts_account_may_be_named_by_something_that_is_not_an_address() {
+    let mut s = Session::empty();
+    s.dav_enabled = true;
+    let id = s
+        .run(
+            "account.add",
+            &json!({
+                "email": "Home calendars",
+                "kind": "dav",
+                "dav": {"calendarHomes": ["https://cloud.example.org/cal/"], "contactHomes": ["https://cloud.example.org/cards/"]},
+            }),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let a = s.mailbox.account(id).unwrap();
+    assert_eq!((a.kind, a.name.as_str()), (AccountKind::Dav, "Home calendars"));
+    assert!(s.mailbox.folders.iter().all(|folder| folder.account != id));
+    // A kind that has mail still needs an address.
+    let said =
+        s.run("account.add", &json!({"email": "not an address", "kind": "imap", "incoming": {"host": "imap.example.org"}})).unwrap_err().to_string();
+    assert!(said.contains("isn't an e-mail address"), "{said}");
 }
 
 /// So do a JMAP account's when it signs in with a bearer token, which is no password for other

@@ -72,7 +72,7 @@ WordCraft does.
 |---|---|---|
 | macOS | universal `MailCraft.app` in a `.dmg`, universal CLI zip | Developer ID + notarization (`APPLE_*` secrets) |
 | Windows | x64, x86 and arm64 `.msi` + portable `.zip` | Azure Artifact Signing (`AZURE_*` secrets, OIDC sign-in) or a certificate (`WINDOWS_CERTIFICATE*`) |
-| Linux | x86_64 and aarch64 `.AppImage` (+ `.zsync` for AppImageUpdate), `.flatpak` bundle, `.deb`, `.rpm`, `.tar.gz` | checksums |
+| Linux | x86_64 and aarch64 `.AppImage` (+ `.zsync` for AppImageUpdate), `.flatpak` bundle, `.deb`, `.rpm`, `.tar.gz`; an Arch Linux source package is built from the tag with `packaging/arch/package.sh` rather than by the workflow | checksums |
 | FreeBSD | x86_64 `.tar.gz` (built in a FreeBSD VM; tried on every release run, on a test build only when asked for; when the VM build fails, the release goes out without it and the run shows a warning) | checksums |
 | Web | `mailcraft-web-<version>.zip` (static site: `index.html`, wasm, glue) | none |
 
@@ -478,11 +478,11 @@ MailCraft, and where each part stands:
 
 ## What the installers do
 
-- **Windows (`.msi`, WiX 5):** per-machine install into Program Files, a Start Menu shortcut, an
-  App Paths entry, and the registrations that let the owner choose MailCraft in Settings › Default
-  apps for `mailto:` links and `.eml`, `.ics` and `.vcf` files ("Open with" for `.mbox`). It never
-  takes a type over from another program; only MailCraft's own `.mailcraft` opens with it by
-  default. `mailcraft.exe` is a Windows program with no console window; `mailcraft-cli.exe` is the
+- **Windows (`.msi`, WiX 5):** per-machine install into Program Files, a Start Menu shortcut and a
+  desktop shortcut, an App Paths entry, and the registrations that let the owner choose MailCraft
+  in Settings › Default apps for `mailto:` links and `.eml`, `.ics` and `.vcf` files ("Open with"
+  for `.mbox`). It never takes a type over from another program; only MailCraft's own
+  `.mailcraft` opens with it by default. `mailcraft.exe` is a Windows program with no console window; `mailcraft-cli.exe` is the
   console program. The portable `.zip` holds the same two files and registers nothing.
 - **Linux (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`):** `/usr/bin/mailcraft` and `mailcraft-cli`, a
   desktop entry that offers MailCraft for `mailto:` links, messages, calendar files and contact
@@ -509,6 +509,21 @@ wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
 pwsh packaging/windows/package.ps1 -Arch x64
 ```
 
+Windows x64 from a Linux machine, with Docker and no Windows toolchain:
+
+```
+packaging/windows/docker/build.sh
+```
+
+It cross-compiles `x86_64-pc-windows-msvc` with cargo-xwin and runs WiX under Wine, and writes the
+same `mailcraft-<version>-windows-x64.msi` and portable zip to `dist/release/`
+(`packaging/windows/docker/README.md`). The image is several GB and the first run downloads the
+Microsoft CRT/Windows SDK that cargo-xwin uses; later runs reuse the caches. Its MSI compresses
+with MSZIP rather than `high` (LZX), because Wine's cabinet support has no LZX, so it is a little
+larger; `mailcraft.wxs` keeps `high` for the release build. A local build is unsigned, or signed
+with `WINDOWS_CERTIFICATE` through `osslsigncode`. It is not the release pipeline: releases are
+still built and signed on Windows.
+
 Linux (build on Ubuntu 22.04 so the result runs on newer systems; these are the packages the
 release workflow installs):
 
@@ -521,6 +536,18 @@ packaging/linux/package.sh
 
 Both write to `dist/release/`. Also: `packaging/macos/package.sh --arch universal`,
 `packaging/linux/flatpak-bundle.sh` (after `package.sh`) and `packaging/web/package.sh`.
+
+Arch Linux (a source package, built with the system's Rust; `base-devel`, Rust 1.95 or later and
+git are needed, and with `rustup` rather than the `rust` package add `--nodeps`):
+
+```
+packaging/arch/package.sh            # dist/release/mailcraft-<version>-1-<arch>.pkg.tar.zst
+packaging/arch/package.sh --install  # and pacman -U it
+```
+
+It installs the same desktop entry, MIME types, AppStream metadata and icons as the other Linux
+packages, and `mailcraft` and `mailcraft-cli` under `/usr/bin` (see
+[`packaging/arch/README.md`](../packaging/arch/README.md)).
 
 ## The Rust toolchain
 

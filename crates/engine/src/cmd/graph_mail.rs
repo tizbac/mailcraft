@@ -346,13 +346,26 @@ fn take_fetch(s: &mut Session, result: GraphFetchResult) -> CmdResult {
     let taken = taken.len();
     // Gone before it could be fetched: a message being moved out of the account stays as it is.
     let incomplete = graph_up::missing(&mut s.mailbox, account, &result.missing);
-    // Refused although there: not asked for again in the background this session.
+    // Refused although there: not asked for again in the background this session, and why, for
+    // the reading pane (a server code or a kind, never its text).
     s.graph_unfetchable.extend(result.failed.iter().take(1_000).map(|id| (account, id.clone())));
+    for failure in result.failures.iter().take(1_000) {
+        let why: String = failure.why.chars().filter(|c| !c.is_control()).take(300).collect();
+        let why = if why.trim().is_empty() { "the server wouldn't give it".to_owned() } else { why };
+        s.fetch_failed.insert((account, failure.id.clone()), why);
+    }
+    for id in result.failed.iter().filter(|id| !result.failures.iter().any(|failure| &failure.id == *id)) {
+        s.fetch_failed.insert((account, id.clone()), "the server wouldn't give it".to_owned());
+    }
+    // What came, or is gone, has nothing to say any more.
+    for id in result.fetched.iter().map(|f| f.id.as_str()).chain(result.missing.iter().map(String::as_str)) {
+        s.fetch_failed.remove(&(account, id.to_owned()));
+    }
     if taken + incomplete > 0 {
         s.mailbox_changed();
     }
     let now = s.now();
-    let counts = graph_down::full_counts(&s.mailbox, account, now);
+    let counts = graph_down::full_counts_with(&s.mailbox, account, now, &s.graph_unfetchable);
     s.sync_progress.counted_as(&s.mailbox, account, counts, now);
     let graph_down::FullCounts { all, waiting, large } = counts;
     Ok(
@@ -488,7 +501,16 @@ fn apply_graph_news(s: &mut Session, result: GraphMailResult) -> CmdResult {
     for done in &result.sent {
         let sent_at = s.now();
         let mut notices = Vec::new();
-        if super::graph_send::send_done_at(&mut s.mailbox, account, done, s.interface_language, &mut refused, &mut notices, Some(sent_at)) {
+        if super::graph_send::send_done_at(
+            &mut s.mailbox,
+            account,
+            done,
+            s.interface_language,
+            &mut refused,
+            s.prefs.sent_unread,
+            &mut notices,
+            Some(sent_at),
+        ) {
             refused.extend(notices);
             sent += usize::from(matches!(done.outcome, SendOutcome::Sent));
             taken.updated += 1;

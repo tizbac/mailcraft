@@ -23,7 +23,9 @@ use mailcraft_model::sync::{
     FolderDelta, FolderState, GmailLabels, GmailSorted, MAX_GMAIL_MOVES, MAX_TRIES, RemoteFlags, RemoteOp, SyncPhase, SyncRequest, SyncResult,
     SyncStage, SyncStep,
 };
-use mailcraft_model::{Account, Body, FlagStatus, FolderKind, GmailCategory, Id, Message, OAuthProvider, SaslChoice, Security, Server};
+use mailcraft_model::{
+    Account, Body, DownloadInFull, FlagStatus, FolderKind, GmailCategory, Id, Message, OAuthProvider, SaslChoice, Security, Server,
+};
 use mailcraft_proto::ProtoError;
 use mailcraft_proto::imap::{Fetched, FolderStatus, Imap, MAX_STATUS_BATCH, Mailbox, uid_sets};
 use mailcraft_time::{Date, DateTime, Timestamp};
@@ -47,7 +49,9 @@ const MAX_RUN_BYTES: usize = 256 * 1024 * 1024;
 const MAX_RUN_MESSAGES: usize = 100_000;
 /// The largest message that is downloaded whole. Of a larger one only the header is, and a note
 /// takes the place of its text ([`too_large`]). The model knows it too: a message larger on the
-/// server is never thinned to its preview, since it could not be downloaded again (#653).
+/// server is never thinned to its preview, since it could not be downloaded again (#653). When
+/// the account says nothing of its own it is the whole-download ceiling; an account's own
+/// "Download messages in full" wins over it ([`Limits::for_account`]).
 pub(crate) const MAX_MESSAGE: u64 = mailcraft_model::MAX_IMAP_MESSAGE;
 /// Most messages of a Gmail account's Inbox whose Gmail category is read in one run, the newest
 /// (#911); older ones keep what they had.
@@ -111,6 +115,17 @@ impl Limits {
     pub(crate) fn kept_whole() -> Limits {
         Limits { bytes: MAX_RUN_BYTES, messages: MAX_RUN_MESSAGES, ..Limits::in_pieces() }
     }
+
+    /// `limits` with the largest message taken whole set by the account: its own "Download
+    /// messages in full", and for an account that downloads everything the ceiling every account
+    /// has ([`mailcraft_model::MAX_WHOLE_MESSAGE]). An IMAP run that was never given one keeps the
+    /// size it has always kept ([`MAX_MESSAGE]), which is more than the default choice names. Of a
+    /// message bigger than the limit only the header is, and a note takes the place of its text
+    /// ([`too_large`]).
+    pub(crate) fn for_account(mut self, account: &Account) -> Limits {
+        self.largest = if account.download_in_full == DownloadInFull::default() { MAX_MESSAGE } else { account.download_in_full.whole_limit() };
+        self
+    }
 }
 
 /// Send the outbox, push the changes made here ([`SyncRequest::ops`]), then download new mail
@@ -127,7 +142,7 @@ impl Limits {
 /// run downloads only so much, and the rest comes with the next. A host that shows mail as it
 /// arrives, says how far the run has got, and may call it off uses [`sync_with`].
 pub fn sync(request: &SyncRequest) -> SyncResult {
-    sync_within(request, Limits::kept_whole())
+    sync_within(request, Limits::kept_whole().for_account(&request.account))
 }
 
 /// [`sync`], with the answer handed to `emit` in pieces as the run goes, in the order things are
@@ -150,7 +165,8 @@ pub fn sync(request: &SyncRequest) -> SyncResult {
 /// Blocks until the run is over; `emit` is called on this thread, and a slow `emit` holds the
 /// run up rather than letting pieces pile up.
 pub fn sync_with(request: &SyncRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(SyncResult)) {
-    sync_as(request, Limits::in_pieces(), Host::of(&request.account), cancel, emit);
+    // How large a message is taken whole is the account's own "Download messages in full" (#300).
+    sync_as(request, Limits::in_pieces().for_account(&request.account), Host::of(&request.account), cancel, emit);
 }
 
 /// Desktop Send/Receive: one fresh IMAP password connection after a first explicit
@@ -491,7 +507,7 @@ fn send_outbox(run: &mut Run) -> Vec<Message> {
                     ));
                 }
                 run.out.sent.push(message.id);
-                if filed_there {
+                if filed_there && !request.sent_no_copy {
                     run.out.filed.push(message.id);
                 }
                 sent.push(message.into_owned());
@@ -635,7 +651,18 @@ fn microsoft_loopback_allowed() -> bool {
 /// read. The mailbox here was told to expect the copies when the messages went; a copy that
 /// didn't get there is said (`unfiled`). A server without a mailbox for sent mail gets none: the
 /// copy here is the one there is. Returns whether the connection is still good.
-fn file_sent(imap: &mut Imap<Stream<'_>>, plan: &[(&Mailbox, FolderKind)], sent: &[Message], result: &mut SyncResult) -> bool {
+fn file_sent(
+    imap: &mut Imap<Stream<'_>>,
+    plan: &[(&Mailbox, FolderKind)],
+    sent: &[Message],
+    sent_unread: bool,
+    sent_no_copy: bool,
+    result: &mut SyncResult,
+) -> bool {
+    if sent_no_copy {
+        // Nothing is kept on the server: the messages went, and there is no copy to file.
+        return true;
+    }
     let Some((mailbox, _)) = plan.iter().find(|(_, kind)| *kind == FolderKind::Sent) else {
         result.unfiled.extend(sent.iter().map(|m| m.id));
         return true;
@@ -643,7 +670,9 @@ fn file_sent(imap: &mut Imap<Stream<'_>>, plan: &[(&Mailbox, FolderKind)], sent:
     for (at, message) in sent.iter().enumerate() {
         // The sender's own copy says who got a blind copy.
         let options = WriteOptions { include_bcc: true, offset_minutes: mailcraft_time::local_offset_minutes(message.date) };
-        if let Err(e) = imap.append(&mailbox.raw, &["\\Seen"], &mailcraft_mime_model::write(message, &options)) {
+        // The owner's choice (#sentUnread): the copy is read as Outlook's is, or unread.
+        let flags: &[&str] = if sent_unread { &[] } else { &["\\Seen"] };
+        if let Err(e) = imap.append(&mailbox.raw, flags, &mailcraft_mime_model::write(message, &options)) {
             let e = NetError::from(e);
             result.problem(said!(
                 "Couldn't keep a copy of \"{subject}\" on the server: {error}",
@@ -1071,7 +1100,7 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
         }
         Err(()) => return None,
     };
-    let (mailboxes, dropped) = match imap.list_counted() {
+    let (mut mailboxes, dropped) = match imap.list_counted() {
         // A mailbox listed twice is one already ([`Imap::list_counted`]).
         Ok(listed) => listed,
         Err(e) => {
@@ -1096,7 +1125,7 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
     };
     // Folders that already follow a server mailbox keep their job.
     let tied: Vec<(&str, FolderKind)> = request.folders.iter().filter(|f| !f.remote.is_empty()).map(|f| (f.remote.as_str(), f.kind)).collect();
-    let plan = planned(&mailboxes, &tied, host.microsoft, &others);
+    let mut plan = planned(&mailboxes, &tied, host.microsoft, &others);
     if let Some(said) = left_out(&plan, dropped > 0) {
         run.out.problem(said);
     }
@@ -1130,14 +1159,31 @@ fn exchange<'a>(run: &mut Run<'a>, sent: &[Message], host: Host) -> Option<Imap<
     imap.get_mut().watch(None);
     if !owed.is_empty() {
         run.hand_over_in(&imap, SyncStep::new(SyncStage::Filing, "", 0, 0));
-        if !file_sent(&mut imap, &plan, sent, &mut run.out) {
+        if !file_sent(&mut imap, &plan, sent, request.sent_unread, request.sent_no_copy, &mut run.out) {
             return None;
         }
     }
     if run.cancelled() {
         return Some(imap);
     }
-    let arrived = push(run, &mut imap, &mailboxes, made)?;
+    let (arrived, moved) = push(run, &mut imap, &mailboxes, made)?;
+    // A mailbox the server moved took everything below it with it, so the tree listed before the
+    // moves is not the server's any more. Listed again when any moved: the folders here follow the
+    // paths the server gave them, and nothing is read from a mailbox that has gone.
+    if moved > 0 && !run.cancelled() {
+        match imap.list_counted() {
+            Ok((again, _)) => {
+                mailboxes = again;
+                plan = planned(&mailboxes, &tied, host.microsoft, &others);
+                run.out.listed = listed(&plan, &others);
+            }
+            Err(e) => {
+                // The moves went through; only the reading of the new tree is left for the next run.
+                run.failed(said!("Couldn't read the list of folders again after moving one"), &e.into());
+                return Some(imap);
+            }
+        }
+    }
     // Moves between Gmail's categories made here (#911), through Gmail's API: before anything is
     // read, so that what the Inbox's reading says of them agrees.
     gmail_moves(run, host);

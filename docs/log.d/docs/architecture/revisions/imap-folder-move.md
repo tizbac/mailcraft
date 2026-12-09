@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | A folder the owner moved or renamed in an IMAP account is sent to the server with `SyncRequest::move_folders` and IMAP `RENAME`, and the paths the server gives it are taken in before its folder list is read |

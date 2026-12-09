@@ -96,12 +96,43 @@ fn a_calendar_read_that_cannot_begin_ends_with_a_line() {
 fn a_failed_exchange_is_told_by_its_kind_and_a_certificate_is_kept_apart() {
     let transport = Transport::new(" ");
     assert_eq!(transport.problem(), None);
-    assert_eq!(transport.judged(NetError::Connect { host: "mail.example.org".into(), reason: "refused".into() }), TransportError::Unreachable);
-    assert_eq!(transport.judged(NetError::Config("x".into())), TransportError::Other);
-    assert_eq!(transport.judged(NetError::Tls { host: "mail.example.org".into(), reason: "alert".into() }), TransportError::Tls);
+    assert_eq!(transport.trouble(), None, "nothing has failed yet");
+    assert_eq!(
+        transport.judged(NetError::Connect { host: "mail.example.org".into(), reason: "the server refused the connection".into() }),
+        TransportError::Unreachable
+    );
+    assert_eq!(transport.trouble(), Some("the server refused the connection".into()), "the line naming the server says what the connection said");
+    assert_eq!(transport.judged(NetError::Config("the server's address is not a web address".into())), TransportError::Config);
+    assert_eq!(transport.trouble(), Some("the server's address is not a web address".into()), "the settings' own words are the ones said");
+    // A connection that took too long, or got an answer longer than the request may read, or hung up
+    // is its own kind, with its own words, rather than one the transport has no name for.
+    assert_eq!(
+        transport.judged(NetError::Proto(mailcraft_proto::ProtoError::Io("the server took too long to answer".into()))),
+        TransportError::TimedOut
+    );
+    assert_eq!(
+        transport.judged(NetError::Proto(mailcraft_proto::ProtoError::Protocol("the server's answer is longer than 16384 KB".into()))),
+        TransportError::BodyTooLarge
+    );
+    assert_eq!(
+        transport.judged(NetError::Proto(mailcraft_proto::ProtoError::Io("the server closed the connection".into()))),
+        TransportError::Unreachable
+    );
+    assert_eq!(transport.trouble(), Some("the server closed the connection".into()), "a connection that hung up says so");
+    assert_eq!(transport.judged(NetError::SignInCancelled), TransportError::Other, "what the transport cannot name stays unnamed");
+    assert_eq!(transport.judged(NetError::Tls { host: "mail.example.org".into(), reason: "the handshake failed".into() }), TransportError::Tls);
+    assert_eq!(transport.trouble(), Some("the handshake failed".into()), "a secure connection that failed says so too");
     assert_eq!(transport.problem(), None, "a plain TLS failure is no certificate question");
     assert_eq!(transport.judged(NetError::Certificate(Box::new(CertificateProblem::Changed(info())))), TransportError::Tls);
-    assert!(matches!(transport.problem(), Some(CertificateProblem::Changed(_))));
+    assert!(matches!(transport.problem(), Some(CertificateProblem::Changed(_))), "a certificate question keeps its own record");
+    assert_eq!(transport.trouble(), Some("the handshake failed".into()), "the certificate is told apart from the words about the connection");
+    // Words only, of a length the line can carry: what a connection says is never let through whole.
+    transport.note_trouble("the server\x01 refused\x07 the connection");
+    assert_eq!(transport.trouble(), Some("the server refused the connection".into()), "no control character gets in");
+    transport.note_trouble(&"a".repeat(500));
+    assert_eq!(transport.trouble().map_or(0, |said| said.len()), 200, "held short");
+    transport.forget_trouble();
+    assert_eq!(transport.trouble(), None, "the next request starts clean");
 }
 
 /// An answer past the size limit of its request is that request's own trouble, not a server out of
@@ -215,17 +246,38 @@ fn a_pieces_time_goes_to_what_it_brings_and_its_requests_are_those_since_the_pie
     assert_eq!((second.phases[0].phase, second.requests(), lap.phase), (SyncPhase::NewMail, 4, SyncPhase::NewMail));
 }
 
-/// A read that already has as many problems as are taken in, and a sign-in or a certificate
-/// that couldn't be had, still has no more than that: the result is taken in, not refused whole
-/// (#2416).
 #[test]
-fn a_calendar_read_full_of_problems_stays_within_the_cap() {
-    let full = || EwsDirectoryResult { errors: vec!["e".into(); mailcraft_model::sync::MAX_EWS_ERRORS], ..Default::default() };
-    let told = settled_directory(full(), Some(&CertificateProblem::Unacceptable(CertificateFault::Expired, info())), None);
-    assert_eq!(told.errors.len(), mailcraft_model::sync::MAX_EWS_ERRORS);
-    assert!(!told.errors[0].starts_with('e'), "the certificate's line is kept: {:?}", told.errors[0]);
-    assert_eq!(told.check(), Ok(()));
-    let signed = settled_directory(full(), None, Some(AuthProblem::NtlmFailed));
-    assert_eq!(signed.errors.len(), mailcraft_model::sync::MAX_EWS_ERRORS);
-    assert_eq!(signed.check(), Ok(()));
+fn an_answer_that_could_not_be_used_is_written_with_what_was_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = BadAnswer {
+        operation: "SyncFolderItems".into(),
+        status: 200,
+        reason: "the server's answer wasn't a document that could be read".into(),
+        body: "<html><body>Sign in</body></html>".into(),
+    };
+    let path = write_sync_error(dir.path(), &answer, 3, "ada@example.org", SystemTime::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("exchange-1-3.txt"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Account: ada@example.org (3)"), "{text}");
+    assert!(text.contains("Operation: SyncFolderItems"), "{text}");
+    assert!(text.contains("HTTP status: 200"), "{text}");
+    assert!(text.contains("Why it was dropped: the server's answer wasn't a document that could be read"), "{text}");
+    assert!(text.contains("<html><body>Sign in</body></html>"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn the_oldest_dumps_are_dropped_beyond_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = BadAnswer { operation: "SyncFolderItems".into(), status: 200, body: "x".into(), ..Default::default() };
+    for second in 0..(MAX_SYNC_ERRORS as u64 + 3) {
+        write_sync_error(dir.path(), &answer, 1, "ada@example.org", SystemTime::UNIX_EPOCH + Duration::from_secs(second)).unwrap();
+    }
+    let left = std::fs::read_dir(dir.path().join(SYNC_ERRORS)).unwrap().filter_map(Result::ok).count();
+    assert_eq!(left, MAX_SYNC_ERRORS);
+    assert!(!dir.path().join(SYNC_ERRORS).join("exchange-0-1.txt").exists(), "the oldest went");
 }

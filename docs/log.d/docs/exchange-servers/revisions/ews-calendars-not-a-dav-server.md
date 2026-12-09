@@ -1,0 +1,1 @@
+| 2026-12-02 | patch | An Exchange server account's calendars, address books and to-dos are the Exchange server's own: File › Info no longer offers a calendar server beside it, and the account's card says where they come from |

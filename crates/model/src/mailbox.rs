@@ -26,7 +26,7 @@ use crate::{
 };
 #[cfg(test)]
 pub(crate) use bulk::{MOVE_EACH_CALLS, WAITING_SCANS};
-pub use followup::{FollowUp, FollowUpsSettled, MAX_FOLLOW_UP_AHEAD, PendingFollowUp};
+pub use followup::{FollowUp, FollowUpsSettled, MAX_FOLLOW_UP_AHEAD, PendingFollowUp, PendingSentCopy};
 pub use snooze::{MAX_SNOOZE_AHEAD, MAX_SNOOZE_REFUSALS, Settled, Snooze};
 
 /// Deepest a folder tree may nest (a hostile file could otherwise chain folders without end).
@@ -118,6 +118,11 @@ pub struct Folder {
     /// Its path on the server (IMAP), when it has one.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub remote: String,
+    /// The owner moved or renamed this folder here and its IMAP server hasn't heard yet: its
+    /// mailbox is to be moved to where the folder's place here says it belongs. Said by
+    /// `folder.move` and `folder.rename`, cleared when the server takes it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub moved_here: bool,
     /// IMAP `UIDVALIDITY` and the highest UID already fetched.
     #[serde(skip_serializing_if = "is_zero")]
     pub uid_validity: u32,
@@ -474,6 +479,11 @@ pub enum AccountKind {
     /// ([`AccountKind::needs_switch`]): switched off, an account of this kind in a mailbox opens
     /// and shows its mail, but is not kept in step.
     Zimbra,
+    /// Calendars and address books alone, kept in step over CalDAV and CardDAV, with no mail: a
+    /// mailbox from another provider is its own account, or the same account's IMAP and SMTP
+    /// servers. Its services are [`Account::dav`]; the password is given by whoever holds the
+    /// connection and is never written anywhere.
+    Dav,
     /// A kind this version doesn't know: an account that a newer MailCraft added, in a file that
     /// one wrote (or one whose kind can't be read at all). Only what says which account it is
     /// is read of it; the whole of it is kept as the file had it and written back so
@@ -484,9 +494,10 @@ pub enum AccountKind {
 }
 
 impl AccountKind {
-    /// Whether the account is kept in step with a server (by IMAP, by Microsoft Graph or by JMAP).
-    /// Not an account of a kind this version doesn't know: whatever server it has, this version
-    /// can't use it.
+    /// Whether the account is kept in step with a mail server (by IMAP, by Microsoft Graph, by
+    /// JMAP or by Exchange Web Services). Not an account of a kind this version doesn't know:
+    /// whatever server it has, this version can't use it. A CalDAV and CardDAV account keeps
+    /// calendars and address books in step and has no mail, so it is not one.
     pub fn has_server(self) -> bool {
         matches!(self, AccountKind::Imap | AccountKind::Microsoft | AccountKind::Jmap | AccountKind::Exchange | AccountKind::Zimbra)
     }
@@ -897,9 +908,14 @@ impl GraphSwitch {
     }
 }
 
-/// Which messages of a Microsoft account are **fetched** in the background ("Download messages in
-/// full", per account; R3 spec S12). A larger one is fetched when it is opened, replied to,
-/// forwarded or saved.
+/// The largest message any account downloads whole, in bytes. Nothing a server sends is read
+/// without an end, so "Download messages in full: Everything" means up to this rather than
+/// without bound ([`DownloadInFull::whole_limit`]).
+pub const MAX_WHOLE_MESSAGE: u64 = 200 << 20;
+
+/// Which messages of an account are **fetched** in the background ("Download messages in full",
+/// per account; R3 spec S12). A larger one is fetched when it is opened, replied to, forwarded or
+/// saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadInFull {
@@ -926,6 +942,13 @@ impl DownloadInFull {
             DownloadInFull::UpTo50Mb => Some(50 << 20),
             DownloadInFull::Everything => None,
         }
+    }
+
+    /// The largest message fetched whole, in bytes: the setting's own limit, or
+    /// [`MAX_WHOLE_MESSAGE]` when the account downloads everything. A server's answer is never
+    /// read past an end, so "Everything" has one, and it is the same for every kind of account.
+    pub fn whole_limit(self) -> u64 {
+        self.limit().unwrap_or(MAX_WHOLE_MESSAGE)
     }
 }
 
@@ -1012,14 +1035,21 @@ impl Account {
 
     /// Whether Microsoft keeps its to-dos: it signs in with Microsoft and is not a shared mailbox.
     pub fn keeps_tasks(&self) -> bool {
+        // (An Exchange server account keeps its to-dos through Exchange Web Services, a shared
+        // mailbox of one under its own account too.)
+        if self.kind == AccountKind::Exchange {
+            return true;
+        }
         !self.is_shared() && self.kind != AccountKind::Jmap && self.oauth.as_ref().is_some_and(|o| o.provider == OAuthProvider::Microsoft)
     }
 
     /// Whether its server keeps its contacts: Microsoft for its to-dos as well ([`Account::keeps_tasks`]),
     /// or an Exchange server account that is neither a shared mailbox nor an online archive — an
     /// archive has no directory of its own, and its owner's run reads the one the archive lives in.
+    /// An Exchange account is decided by that second clause alone: its [`Account::keeps_tasks`] is
+    /// true for a shared mailbox and an archive too, and neither keeps a directory of its own.
     pub fn keeps_contacts(&self) -> bool {
-        self.keeps_tasks() || (self.kind == AccountKind::Exchange && !self.is_shared() && !self.is_archive())
+        (self.kind != AccountKind::Exchange && self.keeps_tasks()) || (self.kind == AccountKind::Exchange && !self.is_shared() && !self.is_archive())
     }
 
     /// Whether its contacts are kept through Microsoft Graph, which has only so many places for
@@ -1076,6 +1106,20 @@ impl Account {
             }
         }
         self.login()
+    }
+
+    /// Whether the account keeps its calendars and address books over CalDAV and CardDAV
+    /// ([`Account::dav`]). Its mail may go over IMAP and SMTP as any other account's, or it may
+    /// have no mail at all ([`AccountKind::Dav`]).
+    pub fn is_dav(&self) -> bool {
+        matches!(self.kind, AccountKind::Imap | AccountKind::Dav) && self.dav.is_some()
+    }
+
+    /// The name the CalDAV and CardDAV services know the owner by: the one given for them, else
+    /// the account's own login (mail and calendars usually share one).
+    pub fn dav_login(&self) -> &str {
+        let user = self.dav.as_ref().map(|dav| dav.username.trim()).unwrap_or_default();
+        if user.is_empty() { self.login() } else { user }
     }
 
     /// A Microsoft account (it signs in with Microsoft) that is still kept in step by IMAP and
@@ -1533,6 +1577,14 @@ pub struct Mailbox {
     /// told, oldest first, one a contact at most ([`crate::contact_sync::ContactChange`]).
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
     pub contact_changes: Vec<crate::contact_sync::ContactChange>,
+    /// The address books an account's own server (Exchange, or a card server) lists, at most
+    /// [`crate::contact_sync::MAX_CONTACT_FOLDERS`] an account.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
+    pub contact_books: Vec<crate::ContactBook>,
+    /// Changes made here to contacts of address books a server lists that it is yet to be told,
+    /// oldest first, one a contact at most ([`crate::remote::ContactChange`]).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
+    pub book_contact_changes: Vec<crate::remote::ContactChange>,
     /// The contacts folder the owner last put a new contact in (0: On this computer); `None`
     /// until they have.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1743,6 +1795,10 @@ pub struct Mailbox {
     /// [`SENT_COPY_UNWANTED_KEPT`] after that.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
     pub sent_copies_unwanted: Vec<(Id, String, crate::time::Timestamp)>,
+    /// Copies of mail that was sent and that a server files in Sent Items, and how each is to be
+    /// read when it comes down (`file.options` `sentUnread`, inverted). See [`PendingSentCopy`].
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::sync::lenient_list")]
+    pub sent_copies_pending: Vec<PendingSentCopy>,
 }
 
 /// Most sent messages whose server's copy is to be deleted when it is listed
@@ -1769,6 +1825,8 @@ impl Default for Mailbox {
             contacts: BTreeMap::new(),
             contact_folders: Vec::new(),
             contact_changes: Vec::new(),
+            contact_books: Vec::new(),
+            book_contact_changes: Vec::new(),
             contact_place: None,
             calendars: Vec::new(),
             events: BTreeMap::new(),
@@ -1815,6 +1873,7 @@ impl Default for Mailbox {
             next_id: 1,
             follow_ups_pending: Vec::new(),
             sent_copies_unwanted: Vec::new(),
+            sent_copies_pending: Vec::new(),
         }
     }
 }
@@ -1980,16 +2039,20 @@ impl Mailbox {
             account.name = account.name_by_default();
         }
         self.accounts.push(account);
-        for kind in FolderKind::STANDARD {
-            let fid = self.alloc_id();
-            self.folders.push(Folder {
-                id: fid,
-                account: id,
-                name: kind.default_name().into(),
-                kind,
-                favorite: kind == FolderKind::Inbox,
-                ..Default::default()
-            });
+        // Calendars and address books alone have no mail folders: their account is reached from
+        // the calendar and the contacts, not from the folder pane's mail.
+        if self.account(id).is_some_and(|a| a.kind != AccountKind::Dav) {
+            for kind in FolderKind::STANDARD {
+                let fid = self.alloc_id();
+                self.folders.push(Folder {
+                    id: fid,
+                    account: id,
+                    name: kind.default_name().into(),
+                    kind,
+                    favorite: kind == FolderKind::Inbox,
+                    ..Default::default()
+                });
+            }
         }
         if self.calendars.is_empty() {
             let cid = self.alloc_id();
@@ -2105,6 +2168,7 @@ impl Mailbox {
         }
         self.messages.retain(|_, m| !going.contains(&m.account));
         self.pending.retain(|p| !going.contains(&p.account()));
+        self.sent_copies_pending.retain(|p| !going.contains(&p.account));
         self.event_changes.retain(|change| !going.contains(&change.account));
         self.event_checks.retain(|check| !going.contains(&check.account));
         self.task_gone.retain(|gone| !going.contains(&gone.account));
@@ -2115,6 +2179,8 @@ impl Mailbox {
         // Its contacts folders and what waited for them; a contact still in one is kept on this
         // computer.
         self.contact_changes.retain(|change| !going.contains(&change.account));
+        self.book_contact_changes.retain(|change| !going.contains(&change.account));
+        self.contact_books.retain(|book| !going.contains(&book.account));
         let folders: HashSet<Id> = self.contact_folders.iter().filter(|f| going.contains(&f.account)).map(|f| f.id).collect();
         self.contact_folders.retain(|f| !going.contains(&f.account));
         for c in self.contacts.values_mut().filter(|c| folders.contains(&c.folder)) {
@@ -2891,6 +2957,7 @@ impl Mailbox {
         }
         self.next_id = self.next_id.max(m.id.saturating_add(1));
         self.take_pending_follow_up(&mut m);
+        self.take_pending_sent_copy(&mut m);
         let id = m.id;
         // (A to-do whose message went into another mailbox comes back to its copy, #1834 review.)
         let waiting = if m.message_id.is_empty() || self.tasks_awaiting_message.is_empty() {
@@ -6350,10 +6417,32 @@ impl Mailbox {
         }
         let accounts: Vec<Id> = self.accounts.iter().map(|a| a.id).collect();
         let known_accounts: HashSet<Id> = accounts.iter().copied().collect();
+        // An account of calendars and address books alone has no mail folders; a folder of one
+        // (made by an earlier repair) is not a mail folder and goes, unless it still holds
+        // messages: those are never thrown away by a repair.
+        let dav_accounts: HashSet<Id> = self.accounts.iter().filter(|a| a.kind == AccountKind::Dav).map(|a| a.id).collect();
+        let holding: HashSet<Id> = self.messages.values().map(|message| message.folder).collect();
         let before = self.folders.len();
-        self.folders.retain(|f| known_accounts.contains(&f.account));
-        if self.folders.len() != before {
-            fixed.push(format!("{} folder(s) of unknown accounts removed", before - self.folders.len()));
+        let mut kept_holding = 0usize;
+        self.folders.retain(|folder| {
+            if !known_accounts.contains(&folder.account) {
+                return false;
+            }
+            if dav_accounts.contains(&folder.account) {
+                if holding.contains(&folder.id) {
+                    kept_holding += 1;
+                    return true;
+                }
+                return false;
+            }
+            true
+        });
+        let removed = before.saturating_sub(self.folders.len());
+        if removed != 0 {
+            fixed.push(format!("{} folder(s) of accounts without mail removed", removed.saturating_sub(kept_holding)));
+        }
+        if kept_holding > 0 {
+            fixed.push(format!("{kept_holding} folder(s) of a calendars-only account kept because they hold messages"));
         }
         // (With the accounts' ids corrected and those beyond the limit gone, above.)
         if self.repair_clear_markers(&known_accounts) {
@@ -6427,9 +6516,10 @@ impl Mailbox {
                 f.kind = FolderKind::Custom;
             }
         }
-        // (An online archive has the folders its server gives, and none of its own, #1818.)
+        // (An online archive has the folders its server gives, and none of its own, #1818; an
+        // account of calendars and address books alone has no mail folders at all.)
         let archives: HashSet<Id> = self.accounts.iter().filter(|a| a.is_archive()).map(|a| a.id).collect();
-        for account in accounts.into_iter().filter(|a| !archives.contains(a)) {
+        for account in accounts.into_iter().filter(|a| !archives.contains(a) && !dav_accounts.contains(a)) {
             for kind in FolderKind::STANDARD {
                 if !has.contains(&(account, kind)) {
                     let id = self.alloc_id();

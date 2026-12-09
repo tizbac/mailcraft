@@ -64,7 +64,7 @@ impl Reply {
         match Self::parse(response.body()) {
             // (A 500 that is no fault is no answer of the service.)
             Ok(_) if response.status() == 500 => Err(Error::Status(500)),
-            Err(Error::Malformed | Error::Unexpected) if response.status() == 500 => Err(Error::Status(500)),
+            Err(Error::Malformed | Error::Unexpected | Error::UnexpectedWhat(_)) if response.status() == 500 => Err(Error::Status(500)),
             other => other,
         }
     }
@@ -122,8 +122,13 @@ impl Reply {
     /// The response messages of the answer to `operation` (`GetFolder`: the
     /// `GetFolderResponseMessage`s inside `GetFolderResponse`), in order.
     pub fn messages(&self, operation: &str) -> Result<Vec<Message<'_>>, Error> {
-        let response = self.body.child_in(MESSAGES, &format!("{operation}Response")).ok_or(Error::Unexpected)?;
-        let all = response.child_in(MESSAGES, "ResponseMessages").ok_or(Error::Unexpected)?;
+        let response = self
+            .body
+            .child_in(MESSAGES, &format!("{operation}Response"))
+            .ok_or_else(|| Error::UnexpectedWhat(format!("it has no {operation}Response")))?;
+        let all = response
+            .child_in(MESSAGES, "ResponseMessages")
+            .ok_or_else(|| Error::UnexpectedWhat(format!("its {operation}Response has no ResponseMessages")))?;
         let name = format!("{operation}ResponseMessage");
         all.children.iter().filter(|child| child.is(MESSAGES, &name)).map(Message::read).collect()
     }
@@ -133,8 +138,20 @@ impl<'n> Message<'n> {
     /// Reads one response message (an element of `ResponseMessageType`), wherever it lies: most
     /// operations list theirs under `ResponseMessages`, a few ([MS-OXWOOF]) carry one by itself.
     pub(crate) fn read(node: &'n Node) -> Result<Self, Error> {
-        let class = node.attribute("ResponseClass").and_then(ResponseClass::from_name).ok_or(Error::Unexpected)?;
-        let code = node.child_in(MESSAGES, "ResponseCode").map(|code| ResponseCode::from_name(&code.text)).ok_or(Error::Unexpected)?;
+        // (The schema has `ResponseCode` optional: a server that leaves it off has still said how
+        // the request went, and a success must not be taken for an answer to another request. A
+        // missing code on an error reads as an error without a name.)
+        let code =
+            node.child_in(MESSAGES, "ResponseCode").map(|code| ResponseCode::from_name(&code.text)).unwrap_or(ResponseCode::Other(String::new()));
+        // Some servers leave `ResponseClass` off too, on a success (Grommunio, SmarterMail and
+        // others answer `GetItem` that way): the code says how it went when it is there, and with
+        // neither, the operation looks for what it asked for and refuses an answer without it.
+        let class = match node.attribute("ResponseClass").and_then(ResponseClass::from_name) {
+            Some(class) => class,
+            None if code == ResponseCode::NoError => ResponseClass::Success,
+            None if matches!(&code, ResponseCode::Other(name) if name.is_empty()) => ResponseClass::Success,
+            None => ResponseClass::Error,
+        };
         // (`MessageXml` and its values are told by their local names: a server puts them in the
         // messages' namespace or the types'.)
         let (busy, back_off_ms) = busy_of(&code, node.child("MessageXml"), node.child("BackOffMilliseconds").map(|wait| wait.text.as_str()));

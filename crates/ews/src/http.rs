@@ -17,11 +17,15 @@
 use std::fmt;
 use std::future::Future;
 
-/// The most an answer may weigh, in octets. (Messages come down in pieces, never as one
-/// answer of this size.)
+/// The most an answer may weigh, in octets. (Folders, changes and names are answered in far less
+/// than this; one message fetched whole is the exception, [`WHOLE_MESSAGE_LIMIT].)
 pub const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 /// The most an answer may ever weigh: [`HttpRequest::with_response_limit`] can't go past it.
 pub const MAX_RESPONSE_LIMIT: usize = 32 * 1024 * 1024;
+/// The most an answer may weigh when the request asks for one message whole: its text comes as
+/// base64 inside the SOAP envelope, so a message at the ceiling every account has
+/// ([`mailcraft_model::MAX_WHOLE_MESSAGE], 200 MB) needs about a third more than that.
+pub const WHOLE_MESSAGE_LIMIT: usize = 272 * 1024 * 1024;
 /// The longest address a request goes to.
 const MAX_ADDRESS: usize = 2_048;
 /// The longest header field value the response keeps; longer ones are dropped.
@@ -203,6 +207,15 @@ impl HttpRequest {
         self
     }
 
+    /// Raises it to [`WHOLE_MESSAGE_LIMIT]`, for the one request that asks for a message whole:
+    /// its text is base64 inside the envelope, so a message the mailbox takes is more than an
+    /// ordinary answer.
+    #[must_use]
+    pub fn for_whole_message(mut self) -> Self {
+        self.max_response = self.max_response.max(WHOLE_MESSAGE_LIMIT);
+        self
+    }
+
     /// Marks the request as one that is never sent twice: when its answer is lost after it went
     /// out, the program must not send it again ([`TransportError::Lost`]).
     #[must_use]
@@ -365,8 +378,30 @@ pub enum TransportError {
     /// The request went out (or may have) and its answer was lost; the request is not
     /// [repeatable](HttpRequest::is_repeatable), so it was not sent again and may have happened.
     Lost,
+    /// Nothing of the request could go out, and nothing about the network is to blame: the account's
+    /// own settings name a server that is not one (an address that is no web address, a certificate
+    /// fingerprint that is no fingerprint). Asking again changes nothing until they are changed.
+    Config,
     /// Anything else.
     Other,
+}
+
+impl TransportError {
+    /// A few words for the line that says which server could not be had: what the connection did,
+    /// without the advice that [`Display`](Self) adds to it.
+    pub fn words(&self) -> &'static str {
+        match self {
+            Self::TimedOut => "it did not answer in time",
+            Self::Unreachable => "no connection could be made to it",
+            Self::Tls => "no secure connection could be set up",
+            Self::BodyTooLarge => "its answer was longer than the size this request may read",
+            Self::RedirectRefused => "it sent the request elsewhere, and the redirect was not followed",
+            Self::Aborted => "the request was called off before it finished",
+            Self::Lost => "the connection failed after the request went out",
+            Self::Config => "the address is not one a request can go to",
+            Self::Other => "the connection failed in a way the transport did not classify",
+        }
+    }
 }
 
 impl fmt::Display for TransportError {
@@ -379,6 +414,7 @@ impl fmt::Display for TransportError {
             Self::RedirectRefused => "the server redirected the request elsewhere and the redirect was not followed",
             Self::Aborted => "the request was cancelled before it completed",
             Self::Lost => "the connection failed after the request went out, so it may have been done",
+            Self::Config => "the account's settings name a server that is not one; check the server's address in Account Settings",
             Self::Other => "the connection failed in a way the transport did not classify",
         })
     }
@@ -392,4 +428,13 @@ impl std::error::Error for TransportError {}
 pub trait HttpExchange {
     /// Sends `request` and describes the response.
     fn exchange(&self, request: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>>;
+
+    /// In a few words, why the last exchange that failed failed — "the server refused the
+    /// connection", say — beyond the kind of trouble [`TransportError`](self) names. `None` when
+    /// the transport has nothing more to say. A run uses it for the line that says which server
+    /// could not be had, so only what the connection itself said goes in it: never a credential,
+    /// never a body.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
 }

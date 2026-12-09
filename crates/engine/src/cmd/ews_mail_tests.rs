@@ -6,7 +6,7 @@
 
 use mailcraft_model::sync::{
     EwsFolderDeltas, EwsMessagePage, GraphFetched, GraphFolder, GraphMessage, MessageChange, MessageChangeDone, MessageOutcome, ReadState,
-    ServerMessage,
+    ServerMessage, UnreadFolder, UnreadWhy,
 };
 use mailcraft_model::{Address, FlagStatus, Message};
 use serde_json::json;
@@ -431,6 +431,56 @@ fn the_commands_take_a_result_by_json_and_leave_no_server_id_in_their_errors() {
     let why = s.run("sync.applyEws", &bad).unwrap_err().to_string();
     assert!(!why.contains("F1"), "{why}");
     assert!(s.run("sync.applyEws", &json!({"result": "x"})).is_err());
+}
+
+#[test]
+fn the_progress_of_what_goes_up_is_a_moving_count_not_a_bare_phase() {
+    use mailcraft_model::sync::{SyncPhase, UpProgress};
+    let (mut s, account) = session();
+    apply_ews_mail(&mut s, EwsMailResult { up: Some(UpProgress { done: 300, total: 10_000 }), ..piece(account) }).unwrap();
+    let row = s.sync_progress.accounts.iter().find(|r| r.account == account).expect("a row for the account");
+    assert_eq!(row.phase, Some(SyncPhase::Folders));
+    assert_eq!((row.done, row.total), (300, 10_000));
+    // (The status bar's bar moves with it, instead of standing still for the phase.)
+    let part = row.fraction();
+    assert!(part > 0.0 && part < 0.15, "{part}");
+}
+
+#[test]
+fn a_folder_that_cannot_take_in_a_change_says_which_item_it_was() {
+    use mailcraft_model::sync::UnreadableChange;
+    let (mut s, account) = session();
+    list(&mut s, account);
+    let said = apply_ews_mail(
+        &mut s,
+        EwsMailResult {
+            blocked: vec!["F1".into()],
+            unreadable: vec![UnreadableChange { folder: "F1".into(), kind: "Create".into(), subject: "Quarterly report".into() }],
+            ..piece(account)
+        },
+    )
+    .unwrap();
+    let errors: Vec<&str> = said["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str()).collect()).unwrap_or_default();
+    assert!(errors.iter().any(|e| e.contains("Inbox") && e.contains("Quarterly report")), "{errors:?}");
+    assert_eq!(said["unreadableFolders"], json!(["Inbox"]));
+}
+
+#[test]
+fn a_change_with_no_subject_is_named_by_its_kind() {
+    use mailcraft_model::sync::UnreadableChange;
+    let (mut s, account) = session();
+    list(&mut s, account);
+    let said = apply_ews_mail(
+        &mut s,
+        EwsMailResult {
+            blocked: vec!["F1".into()],
+            unreadable: vec![UnreadableChange { folder: "F1".into(), kind: "Delete".into(), subject: String::new() }],
+            ..piece(account)
+        },
+    )
+    .unwrap();
+    let errors: Vec<&str> = said["errors"].as_array().map(|a| a.iter().filter_map(|e| e.as_str()).collect()).unwrap_or_default();
+    assert!(errors.iter().any(|e| e.contains("Inbox") && e.contains("Delete")), "{errors:?}");
 }
 
 #[test]
@@ -1443,6 +1493,111 @@ fn a_message_said_again_without_a_read_state_keeps_the_read_state_it_had() {
     let kickoff = here(&s, account, "A1").unwrap();
     assert!(kickoff.read, "nothing said unsaid nothing");
     assert_eq!(kickoff.server.as_ref().unwrap().read, Some(true), "the server's last saying stays on the record");
+}
+
+/// A folder the server wouldn't read at all is named as the owner knows it, with the server's
+/// safe code or why it gave none, and it is one of the folders File › Info lists.
+#[test]
+fn a_folder_that_could_not_be_read_is_named_with_the_servers_code_or_why_it_gave_none() {
+    let (mut s, account) = session();
+    list(&mut s, account);
+    let answer = apply_ews_mail(
+        &mut s,
+        EwsMailResult {
+            unread: vec![
+                UnreadFolder { folder: "F1".into(), code: "ErrorAccessDenied".into(), why: UnreadWhy::Code, ..Default::default() },
+                UnreadFolder { folder: "F2".into(), why: UnreadWhy::TooLarge, ..Default::default() },
+                UnreadFolder { folder: "F3".into(), why: UnreadWhy::Unexpected, ..Default::default() },
+            ],
+            partial: false,
+            ..piece(account)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        answer["errors"],
+        json!([
+            "Inbox couldn't be read from the server (ErrorAccessDenied)",
+            "Sent Items: the server's answer was larger than MailCraft reads",
+            "Apollo: the server's answer wasn't the answer to the request",
+        ])
+    );
+    assert_eq!(answer["unreadableFolders"], json!(["Inbox", "Sent Items", "Apollo"]));
+    assert_eq!(answer["summary"], "Inbox couldn't be read from the server (ErrorAccessDenied)");
+}
+
+/// Each way the server's answer can fail says which way: a broken document, an answer to another
+/// request, a stray HTTP status, or no answer at all — so one Send/Receive names the cause.
+#[test]
+fn a_folder_that_could_not_be_read_says_which_way_the_answer_failed() {
+    let (mut s, account) = session();
+    let deltas = EwsFolderDeltas {
+        changed: vec![
+            folder("F1", "", "Inbox", FolderKind::Inbox),
+            folder("F4", "", "Archive", FolderKind::Custom),
+            folder("F5", "", "Projects", FolderKind::Custom),
+            folder("F6", "", "Team", FolderKind::Custom),
+        ],
+        afresh: true,
+        ..Default::default()
+    };
+    apply_ews_mail(&mut s, EwsMailResult { folders: Some(deltas), hierarchy: "H".into(), ..piece(account) }).unwrap();
+    let answer = apply_ews_mail(
+        &mut s,
+        EwsMailResult {
+            unread: vec![
+                UnreadFolder { folder: "F1".into(), why: UnreadWhy::Malformed, ..Default::default() },
+                UnreadFolder { folder: "F4".into(), why: UnreadWhy::Unexpected, ..Default::default() },
+                UnreadFolder { folder: "F6".into(), why: UnreadWhy::Status(502), ..Default::default() },
+                UnreadFolder { folder: "F5".into(), why: UnreadWhy::Lost, ..Default::default() },
+            ],
+            partial: false,
+            ..piece(account)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        answer["errors"],
+        json!([
+            "Inbox: the server's answer wasn't a document MailCraft could read",
+            "Archive: the server's answer wasn't the answer to the request",
+            "Team: the server answered with HTTP status 502",
+            "Projects: the server stopped answering",
+        ])
+    );
+    assert_eq!(answer["unreadableFolders"], json!(["Inbox", "Archive", "Team", "Projects"]));
+}
+
+/// A result that names a folder it couldn't read is no run that went well, whatever its `whole`
+/// says: a fresh read that ended with a folder left out removes nothing.
+#[test]
+fn a_result_that_names_a_folder_it_could_not_read_is_never_whole() {
+    let result = EwsMailResult {
+        unread: vec![UnreadFolder { folder: "F1".into(), code: "ErrorAccessDenied".into(), ..Default::default() }],
+        whole: true,
+        ..Default::default()
+    };
+    let (bounded, _) = ews_down::bounded(result);
+    assert!(!bounded.whole, "a folder left out is no run that went well");
+}
+
+/// An id the mailbox no longer knows can't be named: the line says some folder couldn't be read,
+/// as before, rather than naming nothing.
+#[test]
+fn a_folder_that_could_not_be_read_and_is_not_known_still_gives_a_line() {
+    let (mut s, account) = session();
+    list(&mut s, account);
+    let answer = apply_ews_mail(
+        &mut s,
+        EwsMailResult {
+            unread: vec![UnreadFolder { folder: "GONE".into(), code: "ErrorFolderNotFound".into(), ..Default::default() }],
+            partial: false,
+            ..piece(account)
+        },
+    )
+    .unwrap();
+    assert_eq!(answer["errors"], json!(["Some folders couldn't be read from the server"]));
+    assert_eq!(answer["unreadableFolders"], json!([]));
 }
 
 /// The run that only goes up never asks for the archive's place, even when it is due (#2417).

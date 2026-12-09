@@ -1,0 +1,1 @@
+- A meeting invitation on an account whose calendar is kept by an Exchange server or a calendar server (CalDAV) can now be asked for from the reading pane's Look Again: it reads the meeting's days from that server at once, instead of saying the calendar can't be asked yet, so the meeting can be accepted, tentatively accepted or declined from the message.

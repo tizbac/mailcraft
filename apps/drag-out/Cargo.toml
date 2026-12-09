@@ -1,0 +1,23 @@
+[package]
+name = "mailcraft-drag-out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Dragging files out of MailCraft's window on Linux, to a file manager"
+
+[dependencies]
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# The X11 connection and XDND: the pure Rust client, the same one the app already carries for
+# the tray (#1183). Apache-2.0 OR MIT.
+x11rb = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Wayland side: the window's own connection is given a second event queue, which owns the
+# seat's data device and starts the compositor's drag with an icon of its own. MIT.
+sctk = { package = "smithay-client-toolkit", version = "0.20", default-features = false, features = ["calloop"] }
+wayland-backend = { version = "0.3.5", default-features = false, features = ["client_system"] }
+# The display and surface the window already runs on, from the window itself.
+raw-window-handle = "0.6"

@@ -27,6 +27,34 @@ private class HubApi(val gate: CompletableDeferred<Unit>) : AccountsApi {
         return SignInResult.SignedIn(7u, "ada@example.org", "Ada Example")
     }
 
+    override suspend fun addImap(settings: uniffi.mailcraft_mobile.ImapAccountSettings): ULong = 8u
+
+    override suspend fun addExchange(settings: uniffi.mailcraft_mobile.ExchangeAccountSettings): ULong = 9u
+
+    override suspend fun settings(account: ULong) = uniffi.mailcraft_mobile.AccountSettings(
+        email = "ada@example.org",
+        displayName = "",
+        username = "",
+        incoming = null,
+        outgoing = null,
+        url = "",
+        calendarHomes = emptyList(),
+        contactHomes = emptyList(),
+        davUsername = "",
+        davTrusted = "",
+        davSeparatePassword = false,
+    )
+
+    override suspend fun checkImap(settings: uniffi.mailcraft_mobile.ImapAccountSettings) = Unit
+
+    override suspend fun editImap(account: ULong, settings: uniffi.mailcraft_mobile.ImapAccountSettings) = Unit
+
+    override suspend fun editExchange(account: ULong, settings: uniffi.mailcraft_mobile.ExchangeAccountSettings) = Unit
+
+    override suspend fun addDav(settings: uniffi.mailcraft_mobile.DavAccountSettings): ULong = 10u
+
+    override suspend fun editDav(account: ULong, settings: uniffi.mailcraft_mobile.DavAccountSettings) = Unit
+
     override suspend fun grant(account: ULong, permission: PermissionKind): GrantResult = GrantResult.Granted
 
     override suspend fun status(account: ULong, permission: PermissionKind) = PermissionStatus.Allowed

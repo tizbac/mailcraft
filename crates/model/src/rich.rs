@@ -549,11 +549,47 @@ fn read_pasted_table<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TableCell {
     pub lines: Vec<Vec<CellText>>,
+    /// One picture above the cell's text, its id in the signature's or the message's pictures
+    /// (the text, when there is some, stands under it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<u32>,
     pub header: bool,
     pub colspan: u16,
     pub rowspan: u16,
     pub background: Option<String>,
     pub alignment: CellAlignment,
+    /// The sides of the cell that have a line. All of them, as every cell of a grid had until the
+    /// owner chose otherwise; a file from before this has them all.
+    #[serde(default)]
+    pub borders: CellBorders,
+}
+
+/// The sides of a table cell that have a line, top, right, bottom and left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CellBorders {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+}
+
+impl Default for CellBorders {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl CellBorders {
+    pub const ALL: CellBorders = CellBorders { top: true, right: true, bottom: true, left: true };
+    pub const NONE: CellBorders = CellBorders { top: false, right: false, bottom: false, left: false };
+
+    pub fn all(self) -> bool {
+        self == Self::ALL
+    }
+
+    pub fn none(self) -> bool {
+        self == Self::NONE
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -568,6 +604,40 @@ pub enum CellAlignment {
 pub struct CellText {
     pub text: String,
     pub style: Style,
+}
+
+/// A cell's characters, each with the style of the run it came from, its lines separated by
+/// `\n` with the plain style.
+fn chars_of(lines: &[Vec<CellText>]) -> Vec<(char, Style)> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push(('\n', Style::default()));
+        }
+        for run in line {
+            for c in run.text.chars() {
+                out.push((c, run.style.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// A cell's lines out of its characters and their styles.
+fn lines_of(chars: &[(char, Style)]) -> Vec<Vec<CellText>> {
+    let mut lines: Vec<Vec<CellText>> = vec![Vec::new()];
+    for (c, style) in chars {
+        if *c == '\n' {
+            lines.push(Vec::new());
+            continue;
+        }
+        let Some(line) = lines.last_mut() else { break };
+        match line.last_mut() {
+            Some(run) if run.style == *style => run.text.push(*c),
+            _ => line.push(CellText { text: c.to_string(), style: style.clone() }),
+        }
+    }
+    lines
 }
 
 impl PastedTable {
@@ -633,6 +703,239 @@ impl PastedTable {
             }
         }
         Some(Self { columns, rows, size })
+    }
+
+    /// A grid out of plain text as a spreadsheet's Copy has it: one row per line, the cells of a
+    /// row between tabs. Nothing when the text is not shaped that way — fewer than two rows, a row
+    /// with no tab, rows of different widths — so ordinary text stays text.
+    pub fn from_text(text: &str) -> Option<Self> {
+        if text.is_empty() || text.len() > MAX_CHARS {
+            return None;
+        }
+        // (A copied range ends with a line break; the empty line it leaves is not a row.)
+        let mut lines = lines(text);
+        while lines.last().is_some_and(|line| line.is_empty()) {
+            lines.pop();
+        }
+        if !(2..=MAX_PASTED_ROWS).contains(&lines.len()) {
+            return None;
+        }
+        let rows: Vec<Vec<&str>> = lines.iter().map(|line| line.split('\t').collect()).collect();
+        let width = rows.first().map_or(0, |row| row.len());
+        if !(2..=MAX_PASTED_COLUMNS).contains(&width) || rows.iter().any(|row| row.len() != width) {
+            return None;
+        }
+        let cells = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|cell| TableCell {
+                        lines: vec![vec![CellText { text: cell.to_string(), style: Style::default() }]],
+                        image: None,
+                        header: false,
+                        colspan: 1,
+                        rowspan: 1,
+                        background: None,
+                        alignment: CellAlignment::Left,
+                        borders: CellBorders::ALL,
+                    })
+                    .collect()
+            })
+            .collect();
+        PastedTable::new(u16::try_from(width).ok()?, cells)
+    }
+
+    /// A cell's text with its lines separated by `\n`; `None` when there is no such cell.
+    pub fn cell_text(&self, row: usize, cell: usize) -> Option<String> {
+        let cell = self.rows.get(row)?.get(cell)?;
+        Some(cell.lines.iter().map(|line| line.iter().map(|run| run.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The number of characters a cell has, its lines' `\n` counted.
+    pub fn cell_len(&self, row: usize, cell: usize) -> Option<usize> {
+        self.rows.get(row)?.get(cell).map(|cell| chars_of(&cell.lines).len())
+    }
+
+    /// The picture above a cell's text, if it has one.
+    pub fn cell_image(&self, row: usize, cell: usize) -> Option<u32> {
+        self.rows.get(row)?.get(cell)?.image
+    }
+
+    /// Put a picture above a cell's text (`None` takes it away). Whether there was such a cell.
+    pub fn set_cell_image(&mut self, row: usize, cell: usize, image: Option<u32>) -> bool {
+        let Some(cell) = self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) else { return false };
+        cell.image = image;
+        true
+    }
+
+    /// Put `text` in a cell at character `at` (counted with its lines' `\n`), in the style the
+    /// character there has; `\n` in it starts a new line. Whether there was such a cell.
+    pub fn cell_insert(&mut self, row: usize, cell: usize, at: usize, text: &str) -> bool {
+        let Some(style) = self.cell_style_at(row, cell, at) else { return false };
+        self.cell_insert_styled(row, cell, at, text, &style)
+    }
+
+    /// Put `text` in a cell at character `at` in `style`, which may be what the owner chose for
+    /// what they type next rather than what the character there has; `\n` starts a new line.
+    /// Whether there was such a cell.
+    pub fn cell_insert_styled(&mut self, row: usize, cell: usize, at: usize, text: &str, style: &Style) -> bool {
+        let Some(cell) = self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) else { return false };
+        let mut chars = chars_of(&cell.lines);
+        let at = at.min(chars.len());
+        let tail = chars.split_off(at);
+        // (A cell is not a place to keep a message: what is typed into it is held to what a cell
+        // of a message may hold.)
+        let room = 64 * 1024usize.saturating_sub(chars.len());
+        chars.extend(text.chars().take(room).map(|c| (c, style.clone())));
+        chars.extend(tail);
+        cell.lines = lines_of(&chars);
+        true
+    }
+
+    /// Put a formatted fragment in a cell at character `at` (counted with its lines' `\n`); each
+    /// paragraph of it is a line of the cell and each run keeps its style. Whether there was such
+    /// a cell.
+    pub fn cell_insert_rich(&mut self, row: usize, cell: usize, at: usize, insert: &RichText) -> bool {
+        let Some(cell) = self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) else { return false };
+        let mut chars = chars_of(&cell.lines);
+        let at = at.min(chars.len());
+        let mut added: Vec<(char, Style)> = Vec::new();
+        for (index, paragraph) in insert.paragraphs().iter().enumerate() {
+            if index > 0 {
+                added.push(('\n', Style::default()));
+            }
+            for run in &paragraph.runs {
+                if run.picture.is_some() {
+                    continue;
+                }
+                // (A table inside a pasted cell is the words of its cells: a cell holds no table
+                // of its own.)
+                for c in run.text.chars() {
+                    added.push((c, run.style.clone()));
+                }
+            }
+        }
+        if added.is_empty() {
+            return true;
+        }
+        // (A cell is not a place to keep a message: what is pasted into it is held to what a
+        // cell of a message may hold.)
+        let room = 64 * 1024usize.saturating_sub(chars.len());
+        added.truncate(room);
+        let tail = chars.split_off(at);
+        chars.extend(added);
+        chars.extend(tail);
+        cell.lines = lines_of(&chars);
+        true
+    }
+
+    /// Take out the characters of a cell between `from` and `to` (`to` at least `from`), with
+    /// their lines. Whether there was such a cell.
+    pub fn cell_erase(&mut self, row: usize, cell: usize, from: usize, to: usize) -> bool {
+        let Some(cell) = self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) else { return false };
+        let mut chars = chars_of(&cell.lines);
+        let from = from.min(chars.len());
+        let to = to.max(from).min(chars.len());
+        chars.drain(from..to);
+        cell.lines = lines_of(&chars);
+        true
+    }
+
+    /// The style of the character at `at` in a cell (the one before it at its end), as typing
+    /// there has it; `None` when there is no such cell.
+    pub fn cell_style_at(&self, row: usize, cell: usize, at: usize) -> Option<Style> {
+        let cell = self.rows.get(row)?.get(cell)?;
+        let chars = chars_of(&cell.lines);
+        Some(chars.get(at).or_else(|| chars.last()).map(|(_, style)| style.clone()).unwrap_or_default())
+    }
+
+    /// How each character of a cell between `from` and `to` looks, in order; `None` when there is
+    /// no such cell.
+    pub fn cell_styles(&self, row: usize, cell: usize, from: usize, to: usize) -> Option<Vec<Style>> {
+        let cell = self.rows.get(row)?.get(cell)?;
+        let chars = chars_of(&cell.lines);
+        let from = from.min(chars.len());
+        let to = to.max(from).min(chars.len());
+        Some(chars.get(from..to)?.iter().map(|(_, style)| style.clone()).collect())
+    }
+
+    /// Whether every character of a cell between `from` and `to` has what `f` asks (with nothing
+    /// between them, whether the style at `from` has it); `None` when there is no such cell.
+    pub fn cell_all(&self, row: usize, cell: usize, from: usize, to: usize, f: &dyn Fn(&Style) -> bool) -> Option<bool> {
+        let cell = self.rows.get(row)?.get(cell)?;
+        let chars = chars_of(&cell.lines);
+        let from = from.min(chars.len());
+        let to = to.max(from).min(chars.len());
+        if from == to {
+            return Some(chars.get(from).or_else(|| chars.last()).map(|(_, style)| f(style)).unwrap_or_else(|| f(&Style::default())));
+        }
+        Some(chars.get(from..to)?.iter().all(|(_, style)| f(style)))
+    }
+
+    /// Change how the characters of a cell between `from` and `to` look. Whether there was such a
+    /// cell (nothing between them changes nothing).
+    pub fn cell_format(&mut self, row: usize, cell: usize, from: usize, to: usize, change: &Format) -> bool {
+        let Some(cell) = self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) else { return false };
+        let mut chars = chars_of(&cell.lines);
+        let from = from.min(chars.len());
+        let to = to.max(from).min(chars.len());
+        if from < to {
+            for (_, style) in chars.iter_mut().take(to).skip(from) {
+                change.apply(style);
+            }
+            cell.lines = lines_of(&chars);
+        }
+        true
+    }
+
+    /// The characters of a cell between `from` and `to` as rich text, its lines as paragraphs;
+    /// `None` when there is no such cell.
+    pub fn cell_fragment(&self, row: usize, cell: usize, from: usize, to: usize) -> Option<RichText> {
+        let cell = self.rows.get(row)?.get(cell)?;
+        let chars = chars_of(&cell.lines);
+        let from = from.min(chars.len());
+        let to = to.max(from).min(chars.len());
+        let mut paragraphs: Vec<Vec<Run>> = vec![Vec::new()];
+        for (c, style) in chars.get(from..to)? {
+            if *c == '\n' {
+                paragraphs.push(Vec::new());
+                continue;
+            }
+            let Some(runs) = paragraphs.last_mut() else { break };
+            match runs.last_mut() {
+                Some(run) if run.style == *style && run.picture.is_none() && run.table.is_none() => run.text.push(*c),
+                _ => runs.push(Run::new(c.to_string(), style.clone())),
+            }
+        }
+        Some(RichText::from_paragraphs(paragraphs.into_iter().map(|runs| Paragraph::new(runs, ListKind::None)).collect()))
+    }
+
+    /// Align a cell's text. Whether there was such a cell.
+    pub fn set_cell_alignment(&mut self, row: usize, cell: usize, alignment: CellAlignment) -> bool {
+        match self.rows.get_mut(row).and_then(|row| row.get_mut(cell)) {
+            Some(cell) => {
+                cell.alignment = alignment;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The sides a cell at `row`, `cell` (its place in that row) has a line on; `None` when there
+    /// is no such cell.
+    pub fn borders(&self, row: usize, cell: usize) -> Option<CellBorders> {
+        self.rows.get(row)?.get(cell).map(|c| c.borders)
+    }
+
+    /// Set the sides a cell at `row`, `cell` has a line on. Whether there was such a cell.
+    pub fn set_borders(&mut self, row: usize, cell: usize, borders: CellBorders) -> bool {
+        match self.rows.get_mut(row).and_then(|r| r.get_mut(cell)) {
+            Some(c) => {
+                c.borders = borders;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn columns(&self) -> u16 {
@@ -904,7 +1207,8 @@ pub enum Format {
 }
 
 impl Format {
-    fn apply(&self, style: &mut Style) {
+    /// Change one style as this formatting says.
+    pub fn apply(&self, style: &mut Style) {
         match self {
             Format::Bold(on) => style.bold = *on,
             Format::Italic(on) => style.italic = *on,
@@ -1016,6 +1320,44 @@ impl RichText {
         RichText { paragraphs: out }
     }
 
+    /// The table at character `at` (the object's place in the text), if there is one.
+    pub fn table_at(&self, at: usize) -> Option<&PastedTable> {
+        let mut seen = 0usize;
+        for (index, p) in self.paragraphs.iter().enumerate() {
+            // (A paragraph after the first is one character in: its line break, as `text` counts.)
+            if index > 0 {
+                seen = seen.saturating_add(1);
+            }
+            for run in &p.runs {
+                let len = run.text.chars().count().max(1);
+                if let Some(table) = run.table.as_deref().filter(|_| at >= seen && at < seen.saturating_add(len)) {
+                    return Some(table);
+                }
+                seen = seen.saturating_add(len);
+            }
+        }
+        None
+    }
+
+    /// The table at character `at`, to change (the one that is there is changed in place when it
+    /// is shared by no undo step).
+    pub fn table_at_mut(&mut self, at: usize) -> Option<&mut PastedTable> {
+        let mut seen = 0usize;
+        for (index, p) in self.paragraphs.iter_mut().enumerate() {
+            if index > 0 {
+                seen = seen.saturating_add(1);
+            }
+            for run in &mut p.runs {
+                let len = run.text.chars().count().max(1);
+                if at >= seen && at < seen.saturating_add(len) {
+                    return run.table.as_mut().map(std::sync::Arc::make_mut);
+                }
+                seen = seen.saturating_add(len);
+            }
+        }
+        None
+    }
+
     pub fn paragraphs(&self) -> &[Paragraph] {
         &self.paragraphs
     }
@@ -1047,7 +1389,20 @@ impl RichText {
 
     /// The pictures' ids, in the order they stand.
     pub fn pictures(&self) -> Vec<u32> {
-        self.paragraphs.iter().flat_map(|p| &p.runs).filter_map(|r| r.picture).collect()
+        self.paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| r.picture)
+            .chain(
+                self.paragraphs
+                    .iter()
+                    .flat_map(|p| &p.runs)
+                    .filter_map(|r| r.table.as_deref())
+                    .flat_map(|table| table.rows())
+                    .flat_map(|row| row.iter())
+                    .filter_map(|cell| cell.image),
+            )
+            .collect()
     }
 
     /// The text as it goes in a plain-text part: bullets as `- `, numbers as `1. `, and a link's
@@ -1604,3 +1959,5 @@ mod tests;
 
 #[cfg(test)]
 mod find_tests;
+#[cfg(test)]
+mod table_text_tests;

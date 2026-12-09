@@ -70,9 +70,10 @@ impl MailApp {
         self.session.driver.calendar.forget_jobs();
     }
 
-    /// Whether a calendar job is in flight.
+    /// Whether a calendar job is in flight: the Microsoft one, or one asked for a meeting in the
+    /// mail from an Exchange server's calendar or a calendar server's ([`Self::calendar_job_around`]).
     pub fn calendar_syncing(&self) -> bool {
-        self.calendar.jobs.busy()
+        self.calendar.jobs.busy() || self.dav.around_busy() || self.ews_calendar.around_busy()
     }
 
     /// Look whether the calendar is due, and start a job when it is. Called every frame.
@@ -140,11 +141,23 @@ impl MailApp {
 
     /// Ask the server of `account` for the days round `day` now, as a calendar job of its own:
     /// for a meeting that should be on the calendar and hasn't come down (an invitation in the
-    /// mail that is to be answered, [`crate::reading`]). It only asks: nothing is sent up with
-    /// it, and it never starts while another job is at work or while something waits to go up
-    /// (that goes first, in a job of its own). The answer is taken in like any other
+    /// mail that is to be answered, [`crate::reading`]). Which server is asked is the account's:
+    /// an Exchange server's calendar is read ([`Self::ews_calendar_around`]), a calendar
+    /// server's is asked at once ([`Self::dav_ask_now`]), and a Microsoft one by the job below.
+    /// The Microsoft job only asks: nothing is sent up with it, and it never starts while another
+    /// job is at work or while something waits to go up (that goes first, in a job of its own).
+    /// The answer is taken in like any other
     /// ([`poll_calendar`](Self::poll_calendar)). Why not, when it can't be asked now.
     pub(crate) fn calendar_job_around(&mut self, account: Id, day: mailcraft_time::Date) -> Result<(), String> {
+        let Some(a) = self.session.mailbox.account(account).cloned() else {
+            return Err(tl!("This account isn't in this mailbox.").to_string());
+        };
+        if a.kind == mailcraft_model::AccountKind::Exchange {
+            return self.ews_calendar_around(account, day);
+        }
+        if a.dav.is_some() {
+            return self.dav_ask_now(account);
+        }
         if self.services.graph.is_none() {
             return Err(tl!("This build can't reach the account's calendar.").to_string());
         }

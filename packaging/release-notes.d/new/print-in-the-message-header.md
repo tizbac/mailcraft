@@ -1,0 +1,1 @@
+- **Print** now stands with the message: the reading pane's header, a message window's toolbar and the ribbon's Home tab (beside Reply, Reply All and Forward, in every ribbon layout) have a Print button for the message in front (Ctrl+P), each printing the message in front of you — the one that window shows, not whatever the list has selected. File › Print is as it was.

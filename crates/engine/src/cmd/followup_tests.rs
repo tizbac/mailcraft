@@ -626,6 +626,7 @@ fn a_reminder_follows_a_sent_message_whose_copy_the_server_files_itself() {
             &done,
             mailcraft_i18n::Lang::default(),
             &mut Vec::new(),
+            false,
             &mut Vec::new(),
             Some(sent_at),
         );
@@ -658,7 +659,7 @@ fn a_reminder_of_an_imap_message_counts_from_when_the_server_took_it() {
     let (mut w, id) = sent_through_outbox(mailcraft_model::AccountKind::Imap);
     assert_eq!(w.m(id).follow_up.unwrap().at, NOON + 4 * DAY, "from the click while it waits");
     let result = mailcraft_model::sync::SyncResult { sent: vec![id], ..Default::default() };
-    super::account::file_sent(&mut w.s.mailbox, w.account, &result, NOON + 2 * DAY, Default::default());
+    super::account::file_sent(&mut w.s.mailbox, w.account, &result, false, true, NOON + 2 * DAY, Default::default());
     assert_eq!(w.m(id).folder, w.sent);
     assert_eq!(w.m(id).follow_up.unwrap().at, NOON + 6 * DAY);
     // A message that waits in the Outbox never fires, however late.
@@ -678,6 +679,7 @@ fn a_reminder_pending_for_a_copy_is_kept_in_the_file_and_let_go_of_with_time() {
         &done,
         mailcraft_i18n::Lang::default(),
         &mut Vec::new(),
+        false,
         &mut Vec::new(),
         Some(NOON),
     );
@@ -707,6 +709,7 @@ fn only_the_owners_own_copy_in_sent_items_takes_a_kept_reminder() {
         &done,
         mailcraft_i18n::Lang::default(),
         &mut Vec::new(),
+        false,
         &mut Vec::new(),
         Some(NOON),
     );
@@ -733,6 +736,7 @@ fn undo_leaves_the_reminders_kept_for_a_sent_copy_as_they_are() {
         &done,
         mailcraft_i18n::Lang::default(),
         &mut Vec::new(),
+        false,
         &mut Vec::new(),
         Some(NOON),
     );
@@ -866,7 +870,7 @@ fn a_follow_up_on_a_delayed_message_counts_from_when_it_goes_and_a_cancelled_one
     // It goes at its time (a run later, here): the two days count from that moment.
     let went = NOON + 3 * DAY + 120;
     let result = mailcraft_model::sync::SyncResult { sent: vec![id], ..Default::default() };
-    assert_eq!(super::account::file_sent(&mut s.mailbox, a, &result, went, Default::default()), 1);
+    assert_eq!(super::account::file_sent(&mut s.mailbox, a, &result, false, true, went, Default::default()), 1);
     assert_eq!(s.mailbox.message(id).unwrap().follow_up.unwrap().at, went + 2 * DAY);
     at(&mut s, went + 2 * DAY - 1);
     assert_eq!(s.run("mail.settleReminders", &json!({})).unwrap()["raised"], json!([]));

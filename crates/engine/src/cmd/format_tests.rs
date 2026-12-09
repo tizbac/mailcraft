@@ -22,6 +22,11 @@ fn compose(s: &Session) -> &Compose {
     s.compose.as_ref().unwrap()
 }
 
+/// The first table in the message being written, if it has one.
+fn first_table(s: &Session) -> Option<&std::sync::Arc<mailcraft_model::rich::PastedTable>> {
+    compose(s).body.text().paragraphs().iter().find_map(|p| p.runs.iter().find_map(|r| r.table.as_ref()))
+}
+
 /// What was written above the signature the sample account adds.
 fn mine(s: &Session) -> String {
     let text = compose(s).body.plain();
@@ -258,6 +263,23 @@ fn pasted_html_is_reduced_to_the_set() {
 }
 
 #[test]
+fn a_pasted_xml_spreadsheet_becomes_a_table() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({"to": "maya@lumen.example"}));
+    run(&mut s, "compose.select", json!({"from": 0}));
+    // What Excel puts on the clipboard beside its HTML: a message takes the cells as a table even
+    // when no HTML came with them.
+    let xml = r#"<?xml version="1.0"?><Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table>
+      <Row><Cell><Data ss:Type="String">Item</Data></Cell><Cell><Data ss:Type="String">Qty</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">Screws</Data></Cell><Cell><Data ss:Type="Number">42</Data></Cell></Row>
+    </Table></Worksheet></Workbook>"#;
+    run(&mut s, "edit.paste", json!({"spreadsheet": xml, "text": "Item\tQty\nScrews\t42"}));
+    let t = compose(&s).body.text().clone();
+    assert!(t.paragraphs().iter().flat_map(|p| &p.runs).any(|r| r.table.is_some()), "{:?}", t.to_plain());
+    assert!(t.to_plain().contains("Screws") && t.to_plain().contains("42"), "{:?}", t.to_plain());
+}
+
+#[test]
 fn a_paste_needs_something_to_paste() {
     let mut s = session();
     run(&mut s, "mail.new", json!({}));
@@ -302,6 +324,70 @@ fn a_text_that_comes_to_nothing_once_cleaned_changes_nothing() {
             "{params}"
         );
     }
+}
+
+#[test]
+fn a_spreadsheet_copy_pasted_as_text_keeps_its_grid() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.set", json!({"body": "Parts:"}));
+    run(&mut s, "compose.select", json!({"from": 6}));
+    run(&mut s, "edit.paste", json!({"text": "Part\tPrice\nWasher\t12,30\nGasket\t4,00\n"}));
+    let body = &compose(&s).body;
+    let grid = body.text().paragraphs().iter().find_map(|p| p.runs.iter().find_map(|r| r.table.as_ref())).unwrap();
+    assert_eq!((grid.columns(), grid.rows().len()), (2, 3), "the copied range is a grid");
+    assert_eq!(grid.plain(), "Part\tPrice\nWasher\t12,30\nGasket\t4,00");
+    assert_eq!(body.text().text(), "Parts:￼", "the grid is one object in the text, as a picture is");
+    // Text that isn't a range is pasted as it came.
+    run(&mut s, "compose.discard", json!({}));
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.set", json!({"body": "Plan"}));
+    run(&mut s, "compose.select", json!({"from": 4}));
+    run(&mut s, "edit.paste", json!({"text": "one line with a tab\tand another cell"}));
+    assert!(compose(&s).body.text().paragraphs().iter().all(|p| p.runs.iter().all(|r| r.table.is_none())), "a single line is not a table");
+    // Into a plain-text message, the grid is text, as tables are there.
+    run(&mut s, "compose.discard", json!({}));
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.formatPlain", json!({}));
+    run(&mut s, "compose.select", json!({"from": 0}));
+    run(&mut s, "edit.paste", json!({"text": "Part\tPrice\nWasher\t12,30"}));
+    let plain = compose(&s).body.plain();
+    assert!(plain.starts_with("Part\tPrice\nWasher\t12,30"), "{plain:?}");
+    assert!(
+        compose(&s).body.text().paragraphs().iter().all(|p| p.runs.iter().all(|r| r.table.is_none())),
+        "a plain message keeps the grid as lines of text"
+    );
+}
+
+#[test]
+fn insert_table_puts_an_empty_grid_at_the_caret() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.set", json!({"body": "Parts:"}));
+    run(&mut s, "compose.select", json!({"from": 6}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 3}));
+    let grid = first_table(&s).unwrap_or_else(|| panic!("the grid is there"));
+    assert_eq!((grid.columns(), grid.rows().len()), (3, 2));
+    assert_eq!(grid.plain(), "\t\t\n\t\t", "every cell is empty");
+    assert!(grid.rows().iter().all(|row| row.iter().all(|cell| !cell.header && cell.colspan == 1 && cell.rowspan == 1)));
+    // The default is three by three; a size a message can't hold, or a parameter that isn't a
+    // number, is refused with nothing changed.
+    run(&mut s, "compose.discard", json!({}));
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({}));
+    let grid = first_table(&s).unwrap_or_else(|| panic!("the default grid is there"));
+    assert_eq!((grid.columns(), grid.rows().len()), (3, 3));
+    for params in [json!({"rows": 300}), json!({"columns": 40}), json!({"rows": 0}), json!({"rows": "three"}), json!({"rows": -1})] {
+        assert!(s.run("insert.table", &params).is_err(), "{params} is refused");
+    }
+    let grid = first_table(&s).unwrap_or_else(|| panic!("a refused insert changed nothing"));
+    assert_eq!((grid.columns(), grid.rows().len()), (3, 3));
+    // A plain-text message says what to do first.
+    run(&mut s, "compose.discard", json!({}));
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.formatPlain", json!({}));
+    let why = s.run("insert.table", &json!({})).unwrap_err().to_string();
+    assert!(why.contains("plain text"), "{why}");
 }
 
 #[test]
@@ -900,4 +986,203 @@ fn a_reopened_draft_of_a_plain_reply_still_skips_the_original_for_spelling() {
 
 fn spelling_words(s: &mut Session) -> Vec<String> {
     run(s, "review.spelling", json!({}))["issues"].as_array().unwrap().iter().filter_map(|issue| issue["word"].as_str().map(str::to_string)).collect()
+}
+
+#[test]
+fn a_table_cells_sides_can_be_chosen_and_are_what_is_sent() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 2}));
+    let table = |s: &Session| compose(s).body.text().paragraphs().iter().find_map(|p| p.runs.iter().find_map(|r| r.table.clone())).expect("a table");
+    // The top-left cell keeps only its right and left sides.
+    let said = run(&mut s, "table.borders", json!({"from": 0, "row": 0, "cell": 0, "top": false, "bottom": false}));
+    assert_eq!(
+        (said["top"].as_bool(), said["right"].as_bool(), said["bottom"].as_bool(), said["left"].as_bool()),
+        (Some(false), Some(true), Some(false), Some(true))
+    );
+    let grid = table(&s);
+    let borders = grid.borders(0, 0).expect("the cell");
+    assert_eq!((borders.top, borders.right, borders.bottom, borders.left), (false, true, false, true));
+    // The other cells are as they were.
+    assert!(grid.borders(0, 1).is_some_and(|b| b.all()));
+    // The sides are written for the recipient, and the other cells keep the table's own frame.
+    let html = mailcraft_mime_model::rich::to_html(compose(&s).body.text());
+    assert!(html.contains("border-top:0;border-right:1px solid;border-bottom:0;border-left:1px solid;"), "{html}");
+    // Read back, and the sides are as they were.
+    let said = run(&mut s, "table.cellBorders", json!({"from": 0, "row": 0, "cell": 0}));
+    assert_eq!((said["top"].as_bool(), said["bottom"].as_bool()), (Some(false), Some(false)));
+}
+
+#[test]
+fn typing_in_a_table_cell_puts_text_in_that_cell() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 2}));
+    let from = {
+        let body = &s.compose.as_ref().unwrap().body;
+        (0..body.text().len()).find(|at| body.text().table_at(*at).is_some()).unwrap()
+    };
+    run(&mut s, "table.cellEdit", json!({"from": from, "row": 0, "cell": 0, "at": 0}));
+    run(&mut s, "table.cellType", json!({"text": "Hi"}));
+    run(&mut s, "table.cellEnter", json!({}));
+    run(&mut s, "table.cellType", json!({"text": "there"}));
+    run(&mut s, "table.cellErase", json!({}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).and_then(|table| table.cell_text(0, 0)).expect("the cell");
+    assert_eq!(table, "Hi\nther");
+    // The other cells are untouched, and the text is what a message would send.
+    assert_eq!(s.compose.as_ref().unwrap().body.text().table_at(from).and_then(|t| t.cell_text(0, 1)).as_deref(), Some(""));
+    let html = mailcraft_mime_model::rich::to_html(s.compose.as_ref().unwrap().body.text());
+    assert!(html.contains("Hi<br>ther"), "{html}");
+    run(&mut s, "table.cellLeave", json!({}));
+    assert!(s.run("table.cellType", &json!({"text": "x"})).is_err(), "not in a cell any more");
+}
+
+/// Insert › Table leaves the owner typing in its first cell, as Outlook does, and the text goes
+/// there rather than after the table.
+#[test]
+fn insert_table_puts_the_caret_in_its_first_cell() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 2}));
+    let (from, row, cell, at) = s.table_edit().expect("a table cell has the caret");
+    assert_eq!((row, cell, at), (0, 0, 0));
+    run(&mut s, "table.cellType", json!({"text": "first"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).and_then(|table| table.cell_text(0, 0));
+    assert_eq!(table.as_deref(), Some("first"));
+    // The table being typed in belongs to the message open: closing it lets the cell go.
+    run(&mut s, "compose.close", json!({"discard": true}));
+    assert_eq!(s.table_edit(), None);
+    assert!(s.run("table.cellType", &json!({"text": "x"})).is_err(), "no cell is open any more");
+}
+
+/// The same after a line break: the table is in a later paragraph, whose line break counts in
+/// the text's positions (a table found by its block's place was off by one per paragraph before).
+#[test]
+fn a_table_after_a_line_break_is_a_cell_to_type_in() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "compose.type", json!({"text": "Hi\n"}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 2}));
+    let (from, row, cell, _) = s.table_edit().expect("the first cell of the table after the line break");
+    assert_eq!((row, cell), (0, 0));
+    run(&mut s, "table.cellType", json!({"text": "x"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).and_then(|table| table.cell_text(0, 0));
+    assert_eq!(table.as_deref(), Some("x"));
+}
+
+/// What is pasted into a cell keeps its formatting: bold, colours, links, sizes and its lines.
+#[test]
+fn a_paste_into_a_table_cell_keeps_its_formatting() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 2}));
+    let (from, ..) = s.table_edit().expect("the first cell");
+    let html = r#"<p><b>Bold</b> <span style="color:#ff0000">Red</span> <a href="https://lumen.example/">Link</a></p><p>Second</p>"#;
+    run(&mut s, "table.cellPaste", json!({"html": html, "text": "Bold Red Link\nSecond"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    let cell = &table.rows()[0][0];
+    assert_eq!(cell.lines.len(), 3, "{:?}", cell.lines);
+    let first = &cell.lines[0];
+    assert!(first.iter().any(|run| run.text == "Bold" && run.style.bold), "{first:?}");
+    assert!(first.iter().any(|run| run.text == "Red" && run.style.color.as_deref() == Some("#ff0000")), "{first:?}");
+    assert!(first.iter().any(|run| run.text == "Link" && run.style.link.as_deref() == Some("https://lumen.example/")), "{first:?}");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("Bold Red Link\n\nSecond"));
+}
+
+#[test]
+fn a_picture_above_the_text_of_a_table_cell_goes_with_the_signature() {
+    let mut s = session();
+    run(&mut s, "signature.set", json!({"name": "Logo", "text": ""}));
+    run(&mut s, "signature.open", json!({"name": "Logo"}));
+    run(&mut s, "insert.table", json!({"rows": 1, "columns": 1}));
+    let (from, ..) = s.table_edit().expect("the first cell");
+    let png = mailcraft_charset::base64::STANDARD.encode(b"\x89PNG\r\n\x1a\nIHDR....");
+    run(&mut s, "table.cellPicture", json!({"data": png, "file": "logo.png"}));
+    run(&mut s, "table.cellType", json!({"text": "under"}));
+    let table = s.signature_edit.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert!(table.cell_image(0, 0).is_some(), "the picture is above the cell");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("under"));
+    run(&mut s, "signature.save", json!({}));
+    let sig = s.mailbox.signature("Logo").unwrap();
+    assert_eq!(sig.pictures().len(), 1);
+    let html = mailcraft_mime_model::rich::signature_html(sig, &|p| format!("p{}", p.id));
+    assert!(html.contains("<img src=\"cid:p") && html.contains("under"), "{html}");
+}
+
+/// The text of a table cell is selected and formatted like the message's own: bold over part of
+/// it, a colour, typing over the selection, and what is typed next in the style chosen.
+#[test]
+fn a_selection_in_a_table_cell_takes_formatting() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 1, "columns": 1}));
+    let (from, ..) = s.table_edit().expect("the first cell");
+    run(&mut s, "table.cellType", json!({"text": "hello world"}));
+
+    run(&mut s, "table.cellSelect", json!({"from": from, "row": 0, "cell": 0, "anchor": 0, "at": 5}));
+    assert_eq!(s.table_selection(), Some((from, 0, 0, 0, 5)));
+    let said = run(&mut s, "format.bold", json!({}));
+    assert_eq!(said["bold"], true);
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_all(0, 0, 0, 5, &|style| style.bold), Some(true), "the selection is bold");
+    assert_eq!(table.cell_all(0, 0, 5, 11, &|style| style.bold), Some(false), "the rest is not");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("hello world"), "formatting changes no text");
+    // A second press takes it off again, all of it.
+    let said = run(&mut s, "format.bold", json!({}));
+    assert_eq!(said["bold"], false);
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_all(0, 0, 0, 5, &|style| style.bold), Some(false));
+
+    // Typing over the selection replaces it, and the caret goes after what was typed.
+    run(&mut s, "table.cellSelect", json!({"from": from, "row": 0, "cell": 0, "anchor": 0, "at": 5}));
+    run(&mut s, "table.cellType", json!({"text": "HI"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("HI world"));
+    assert_eq!(s.table_edit().map(|(_, _, _, at)| at), Some(2));
+    assert_eq!(s.table_selection(), None, "the selection is let go of once it is typed over");
+
+    // With nothing selected, a colour is what the next typed character has.
+    run(&mut s, "format.color", json!({"value": "#ff0000"}));
+    run(&mut s, "table.cellType", json!({"text": "!"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_style_at(0, 0, 2).map(|style| style.color), Some(Some("#ff0000".to_string())));
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("HI! world"));
+
+    // A cell is aligned whole, and the undo of an edit inside it works as the message's does.
+    run(&mut s, "format.align", json!({"value": "center"}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.rows()[0][0].alignment, mailcraft_model::rich::CellAlignment::Center);
+    run(&mut s, "compose.undo", json!({}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.rows()[0][0].alignment, mailcraft_model::rich::CellAlignment::Left, "the alignment is undone");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("HI! world"));
+    // A typed character in a cell is an undo step of its own: the state before it comes back.
+    run(&mut s, "compose.undo", json!({}));
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("HI world"));
+}
+
+/// A cell's selection is copied and cut as the message's is.
+#[test]
+fn a_table_cells_selection_is_copied_and_cut() {
+    let mut s = session();
+    run(&mut s, "mail.new", json!({}));
+    run(&mut s, "insert.table", json!({"rows": 1, "columns": 1}));
+    let (from, ..) = s.table_edit().expect("the first cell");
+    run(&mut s, "table.cellPaste", json!({"html": "<p><b>Bold</b> plain</p>", "text": "Bold plain"}));
+    run(&mut s, "table.cellSelectAll", json!({}));
+    let got = run(&mut s, "table.cellCopy", json!({}));
+    assert_eq!(got["text"], "Bold plain");
+    let html = got["html"].as_str().unwrap_or_default();
+    assert!(html.contains("<b>Bold</b>"), "{html}");
+    // Copying changes nothing.
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("Bold plain"));
+    // Cutting takes it.
+    run(&mut s, "table.cellSelectAll", json!({}));
+    let got = run(&mut s, "table.cellCut", json!({}));
+    assert_eq!(got["text"], "Bold plain");
+    let table = s.compose.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some(""));
+    assert!(s.run("table.cellCopy", &json!({})).is_err(), "nothing is selected any more");
 }

@@ -149,9 +149,54 @@ fn a_server_without_a_flag_leaves_it_here_and_the_rest_goes_up() {
     assert!(matches!(done(&result, 1), MessageOutcome::Done { flag: Some(_), .. }));
     let state = standin.state();
     assert!(state.item(&a).unwrap().read && !state.item(&a).unwrap().flagged);
-    // (The second never asked: the first had told the run.)
+    // (The batch of two failed for the flag; the first was then asked by itself and made again
+    // without it, and the second, now known, had nothing to ask.)
     let updates = state.requests.iter().filter(|r| r.operation == "UpdateItem").count();
-    assert_eq!(updates, 2, "one that failed and was made again without the flag, and nothing for the second");
+    assert_eq!(updates, 3, "the batch, one that failed and was made again without the flag, and nothing for the second");
+}
+
+#[test]
+fn a_large_batch_of_marks_goes_up_a_hundred_to_a_request_and_is_seen_to_move() {
+    let standin = StandIn::new();
+    let changes: Vec<MessageChange> = (0..250)
+        .map(|i| {
+            let id = mail(&standin, &format!("Letter {i}"));
+            MessageChange::Update { message: i + 1, id, read: Some(true), flag: None, categories: None, importance: None }
+        })
+        .collect();
+    let (pieces, _) = run_with(&standin, &EwsMailRequest { messages: changes, ..base() });
+    // Three requests: a hundred changes, a hundred, and fifty.
+    let batches: Vec<usize> =
+        standin.state().requests.iter().filter(|r| r.operation == "UpdateItem").map(|r| r.body.matches("<t:ItemChange>").count()).collect();
+    assert_eq!(batches, [100, 100, 50]);
+    // How far it had got came with the pieces, a hundred changes at a time, and each piece carried
+    // the changes it had to tell of; the last says all of them are up.
+    let around: Vec<(u32, u32, usize)> = pieces.iter().filter_map(|p| p.up.map(|up| (up.done, up.total, p.messages.len()))).collect();
+    assert_eq!(around, [(100, 250, 100), (200, 250, 100), (250, 250, 50)]);
+    assert!(pieces.iter().filter(|p| p.up.is_some()).all(|p| p.partial));
+    let mut all = EwsMailResult::default();
+    for piece in pieces {
+        all.absorb(piece);
+    }
+    assert_eq!(all.messages.len(), 250);
+    assert!(all.messages.iter().all(|m| matches!(m.outcome, MessageOutcome::Done { .. })));
+    assert!(standin.state().items.iter().all(|i| i.read), "every one is read on the server");
+}
+
+#[test]
+fn a_batch_asks_again_only_the_item_the_server_refused() {
+    let standin = StandIn::new();
+    let (kept, gone) = (mail(&standin, "One"), mail(&standin, "Two"));
+    // The second is gone from the server since it was marked here.
+    standin.state().items.retain(|item| item.id != gone);
+    let change =
+        |message, id: &str| MessageChange::Update { message, id: id.to_owned(), read: Some(true), flag: None, categories: None, importance: None };
+    let result = run(&standin, &EwsMailRequest { messages: vec![change(1, &kept), change(2, &gone)], ..base() });
+    assert!(matches!(done(&result, 0), MessageOutcome::Done { .. }));
+    assert!(matches!(done(&result, 1), MessageOutcome::Gone));
+    assert!(standin.state().item(&kept).unwrap().read);
+    let updates = standin.state().requests.iter().filter(|r| r.operation == "UpdateItem").count();
+    assert_eq!(updates, 2, "the batch, and the one it refused asked by itself");
 }
 
 #[test]
@@ -705,7 +750,8 @@ fn message(to: &str, bcc: &str) -> Box<Message> {
 #[test]
 fn a_message_never_saved_goes_as_mime_with_its_bcc_and_a_copy_is_filed_in_sent_items() {
     let standin = StandIn::new();
-    let send = SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "kit@example.org")), discard: String::new() };
+    let send =
+        SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "kit@example.org")), discard: String::new(), ..Default::default() };
     let result = run(&standin, &EwsMailRequest { sends: vec![send], ..base() });
     assert_eq!(result.sent[0].outcome, SendOutcome::Sent);
     let state = standin.state();
@@ -719,8 +765,14 @@ fn a_message_never_saved_goes_as_mime_with_its_bcc_and_a_copy_is_filed_in_sent_i
 fn a_message_that_cannot_go_is_held_with_why() {
     let standin = StandIn::new();
     let sends = vec![
-        SendUp { message: 1, draft: None, mime: Some(message("not an address", "")), discard: String::new() },
-        SendUp { message: 2, draft: None, mime: Some(Box::new(Message { to: vec![], ..*message("a@example.org", "") })), discard: String::new() },
+        SendUp { message: 1, draft: None, mime: Some(message("not an address", "")), discard: String::new(), ..Default::default() },
+        SendUp {
+            message: 2,
+            draft: None,
+            mime: Some(Box::new(Message { to: vec![], ..*message("a@example.org", "") })),
+            discard: String::new(),
+            ..Default::default()
+        },
     ];
     let result = run(&standin, &EwsMailRequest { sends, ..base() });
     assert!(matches!(&result.sent[0].outcome, SendOutcome::Held { lost: false, why } if !why.is_empty()));
@@ -739,6 +791,7 @@ fn saved_draft_to_send(standin: &StandIn) -> SendUp {
         draft: Some(DraftUp { id, ..draft("mark-4", "Hello") }),
         mime: Some(message("zoe@example.org", "kit@example.org")),
         discard: String::new(),
+        sent_folder: String::new(),
     }
 }
 
@@ -769,7 +822,13 @@ fn draft_made_but_unknown(standin: &StandIn) -> SendUp {
     let drafts = state.folder_id("drafts").unwrap();
     assert_eq!(state.items.iter().filter(|i| i.folder == drafts).count(), 1, "but it is there");
     drop(state);
-    SendUp { message: 5, draft: Some(draft("mark-9", "Hello")), mime: Some(message("zoe@example.org", "kit@example.org")), discard: String::new() }
+    SendUp {
+        message: 5,
+        draft: Some(draft("mark-9", "Hello")),
+        mime: Some(message("zoe@example.org", "kit@example.org")),
+        discard: String::new(),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -870,8 +929,10 @@ impl HttpExchange for Refusing<'_> {
 #[test]
 fn a_send_whose_answer_was_lost_is_held_and_never_sent_twice() {
     {
-        let (operation, send) =
-            ("CreateItem", SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new() });
+        let (operation, send) = (
+            "CreateItem",
+            SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new(), ..Default::default() },
+        );
         let standin = StandIn::new();
         let losing = Losing { inner: &standin, operation, lost: Cell::new(1) };
         let (pieces, _) = run_with(&losing, &EwsMailRequest { sends: vec![send], ..base() });
@@ -943,7 +1004,9 @@ fn fault_answer(operation: &str, code: &str) -> HttpResponse {
 
 #[test]
 fn a_word_that_may_follow_the_send_holds_it_as_maybe_sent_and_only_a_refusal_before_it_does_not() {
-    let sends = || [("CreateItem", SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new() })];
+    let sends = || {
+        [("CreateItem", SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new(), ..Default::default() })]
+    };
     let may_have_gone = |answer: HttpResponse| {
         for (operation, send) in sends() {
             let standin = StandIn::new();
@@ -981,7 +1044,8 @@ fn a_word_that_may_follow_the_send_holds_it_as_maybe_sent_and_only_a_refusal_bef
 
 #[test]
 fn a_bare_503_to_a_send_is_lost_and_only_a_soap_busy_is_waited_out() {
-    let (operation, send) = ("CreateItem", SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new() });
+    let (operation, send) =
+        ("CreateItem", SendUp { message: 3, draft: None, mime: Some(message("zoe@example.org", "")), discard: String::new(), ..Default::default() });
     let standin = StandIn::new();
     let replacing = Replacing { inner: &standin, operation, answer: HttpResponse::new(503, Vec::new()) };
     let (pieces, waits) = run_with(&replacing, &EwsMailRequest { sends: vec![send.clone()], ..base() });
@@ -1084,7 +1148,7 @@ fn a_message_sent_asks_for_a_delivery_receipt_on_the_item_that_goes() {
     let standin = StandIn::new();
     let mut going = message("zoe@example.org", "");
     going.delivery_receipt = true;
-    let send = SendUp { message: 4, draft: None, mime: Some(going), discard: String::new() };
+    let send = SendUp { message: 4, draft: None, mime: Some(going), discard: String::new(), sent_folder: String::new() };
     let result = run(&standin, &EwsMailRequest { sends: vec![send], ..base() });
     assert_eq!(result.sent[0].outcome, SendOutcome::Sent);
     let state = standin.state();
@@ -1130,7 +1194,7 @@ fn encrypted_bcc(to: &[&str], bcc: &[&str]) -> Box<Message> {
 }
 
 fn bcc_send(message: Box<Message>) -> EwsMailRequest {
-    EwsMailRequest { sends: vec![SendUp { message: 3, draft: None, mime: Some(message), discard: String::new() }], ..base() }
+    EwsMailRequest { sends: vec![SendUp { message: 3, draft: None, mime: Some(message), discard: String::new(), ..Default::default() }], ..base() }
 }
 
 /// Answers a send that stops the run (the server busy, and nobody to wait for it) from the `after`th

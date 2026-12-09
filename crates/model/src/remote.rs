@@ -312,6 +312,9 @@ pub struct RemoteContact {
     /// The server's mark of this version of it ([`Origin::change_key`]).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub change_key: String,
+    /// The card's `UID`, kept so a change goes into the same card.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uid: String,
     pub display_name: String,
     pub first: String,
     pub middle: String,
@@ -328,6 +331,12 @@ pub struct RemoteContact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub birthday: Option<Date>,
     pub notes: String,
+    /// The address book it is in, as its server names it; empty when the server has one list.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub book: String,
+    /// The URL of that address book on the server, when it names one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub book_id: String,
     /// When it was last changed on the server (Unix seconds); 0 when the server didn't say.
     pub modified: Timestamp,
     /// Its categories, by name; `None` when the server didn't say (they stay as they are here).
@@ -342,6 +351,7 @@ impl RemoteContact {
         RemoteContact {
             id: c.origin.id.clone(),
             change_key: c.origin.change_key.clone(),
+            uid: c.uid.clone(),
             display_name: c.display_name.clone(),
             first: c.first.clone(),
             middle: c.middle.clone(),
@@ -356,6 +366,8 @@ impl RemoteContact {
             websites: c.websites.clone(),
             birthday: c.birthday,
             notes: c.notes.clone(),
+            book: c.book.clone(),
+            book_id: c.book_id.clone(),
             modified: 0,
             categories: Some(c.categories.clone()),
         }
@@ -366,6 +378,9 @@ impl RemoteContact {
     pub fn tidy(&mut self) {
         self.id = key(&self.id);
         self.change_key = key(&self.change_key);
+        self.uid = line(&self.uid, MAX_KEY);
+        self.book = line(&self.book, MAX_NAME);
+        self.book_id = key(&self.book_id);
         for name in [
             &mut self.display_name,
             &mut self.first,
@@ -466,6 +481,136 @@ impl EventsDownload {
     }
 }
 
+/// What is done to a contact that a server keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContactChangeKind {
+    #[default]
+    Create,
+    Update,
+    Delete,
+}
+
+/// One contact change for a server: the contact's id here, what the server calls it, its vCard
+/// `UID`, and the card itself. `remote` is empty for a creation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactOp {
+    pub kind: ContactChangeKind,
+    pub contact: Id,
+    pub book: String,
+    pub remote: String,
+    pub uid: String,
+    pub card: String,
+    /// The server's `ETag` for the card this edit was made from. A change is sent only if the
+    /// server still has that version.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub etag: String,
+    /// The generation of the change this was made from: an answer settles only that one, so an
+    /// older answer cannot clear a newer edit of the same card.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// The owner chose this copy over the server's, which changed since (`sync.davResolve`): the
+    /// change is sent over the server's whatever version it has. Only ever set by that answer.
+    #[serde(skip_serializing_if = "is_false")]
+    pub force: bool,
+}
+
+/// A change to a contact that lives on an account's server and that server is yet to receive. It
+/// is kept in the mailbox so closing MailCraft does not lose it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactChange {
+    pub account: Id,
+    pub kind: ContactChangeKind,
+    /// The contact here; 0 for a deletion whose local copy is already gone.
+    pub contact: Id,
+    pub book: String,
+    /// What the server calls the contact (or the card), when it has it.
+    pub remote: String,
+    pub uid: String,
+    pub card: String,
+    /// The server's `ETag` for the card this change was made from; empty for a creation.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub etag: String,
+    /// The contact's name when it was changed, for a line to the owner.
+    pub name: String,
+    /// The generation of this change; an answer names the one it settles.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    /// The owner chose this copy over the server's, which changed since (`sync.davResolve`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub force: bool,
+}
+
+/// The contacts made here that a server is yet to receive. It is kept in the mailbox so closing
+/// MailCraft does not lose it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactsUpload {
+    pub account: Id,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    pub ops: Vec<ContactOp>,
+}
+
+impl ContactsUpload {
+    /// The upload as one for `account`.
+    pub fn for_account(mut self, account: &Account) -> ContactsUpload {
+        self.account = account.id;
+        self.email = account.email.trim().to_string();
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+}
+
+/// What became of one [`ContactOp`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactOutcome {
+    pub op: ContactOp,
+    pub result: EventResult,
+    /// What the server calls the contact, when it was made.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote: String,
+    /// The status of the server's answer; 0 when there was none.
+    #[serde(skip_serializing_if = "is_no_status")]
+    pub status: u16,
+    /// Why not, in words for the owner.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+/// What a server made of a [`ContactsUpload`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContactsUploaded {
+    pub account: Id,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    pub outcomes: Vec<ContactOutcome>,
+}
+
+/// Most contact changes waiting for a server at once.
+pub const MAX_CONTACT_CHANGES: usize = 5_000;
+/// Most contacts one upload carries: the rest go with the next.
+pub const MAX_CONTACT_OPS: usize = 50;
+
+/// One address book of an account's server, as it lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteAddressBook {
+    /// The id the server knows the book by.
+    pub id: String,
+    /// Its name on the server.
+    pub name: String,
+    /// What this account may do with it.
+    pub rights: crate::Rights,
+}
+
 /// An account's contacts, as its server has them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -477,6 +622,9 @@ pub struct ContactsDownload {
     pub email: String,
     /// Every contact the server has is here. When not, nothing is removed for not being here.
     pub complete: bool,
+    /// Every address book the server lists, including ones with no cards.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub books: Vec<RemoteAddressBook>,
     pub contacts: Vec<RemoteContact>,
     /// The contacts folder they are of; `None` for the account's own main one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,6 +741,10 @@ pub struct EventChange {
     /// that would make the server write to anybody is not sent without it.
     #[serde(skip_serializing_if = "is_false")]
     pub send: bool,
+    /// The owner chose this copy over the server's, which changed since (`sync.davResolve`): the
+    /// change is sent over the server's whatever version it has. Only ever set by that answer.
+    #[serde(skip_serializing_if = "is_false")]
+    pub force: bool,
     /// What the owner wrote to go along with a cancellation or an answer.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub comment: String,
@@ -853,7 +1005,8 @@ pub struct EventOp {
     pub remote: String,
     /// The server's mark of the version of the event the change was made to
     /// ([`Origin::change_key`]), for a change, a deletion or an answer: a server that keeps one
-    /// (Exchange Web Services) takes the change only while it still has that version.
+    /// (Exchange Web Services) takes the change only while it still has that version. Empty for
+    /// a creation, or when the owner chose this copy over the server's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub change_key: String,
     /// The mark a new event is made with ([`EventChange::token`]).

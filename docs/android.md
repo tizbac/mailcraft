@@ -35,6 +35,33 @@ are still in line stay there. A pull in a shared mailbox's folder brings the acc
 to. A background run that comes while a pull runs adds the other accounts to the round, so it
 brings all of them as before.
 
+## Building beside the store's copy
+
+The package is `work.mailcraft.android`, the one Google Play updates. A machine can build a copy
+that installs beside it, which the store never replaces, by naming its own package in
+`~/.gradle/gradle.properties` (not in this repository, so a release build keeps the store's):
+
+```properties
+mailcraft.applicationId=work.mailcraft.android.dev
+```
+
+The copy is an app of its own, with its own data and its own attachment provider
+(`<package>.files`). Its accounts keep the `work.mailcraft.android` type, so with both copies
+installed the phone's Calendar and Contacts apps may bind to the store copy's sync adapter;
+remove that copy where the system sync matters. The sign-in's redirect scheme stays the project's
+registered one either way.
+
+## The phone's own Calendar and Contacts
+
+An account with a calendar and contacts server (`dav` in the mailbox: a CalDAV/CardDAV-only
+account, or a Linchange or IMAP account whose calendars were found at sign-in) is also an Android
+account (`work.mailcraft.android`), made when the account is added and removed with it. The system's
+Calendar and Contacts apps sync it through `CalendarSyncService` and `ContactsSyncService`
+(`MailCraftSyncAdapter`, `SystemSync`): MailCraft writes what it already has to those providers,
+one way and read-only there, and the sync adapter is asked after a MailCraft round and every six
+hours. The owner is asked once for the calendar and contacts rights when such an account exists;
+without them nothing is written. No event or contact is fetched from a server by the system's sync.
+
 ## End to end
 
 One instrumented test (`app/src/androidTest/.../EndToEndTest.kt`) runs the whole app on an

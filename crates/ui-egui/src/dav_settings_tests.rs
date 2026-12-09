@@ -13,8 +13,6 @@ use crate::{MailApp, Services};
 const NOW: i64 = 1_791_993_600;
 const CAL: &str = "https://dav.example.org";
 const CARD: &str = "https://cards.example.org";
-/// A host a search may lead to from `CAL`.
-const ELSEWHERE: &str = "https://dav.example.net";
 
 fn app() -> (MailApp, Id) {
     let session = Session::at(mailcraft_engine::sample::mailbox(NOW, 0), NOW, 0);
@@ -41,6 +39,25 @@ fn the_window_opens_only_while_the_feature_is_on_and_for_an_account_that_may_hav
     a.dialog = None;
     let _ = a.execute("ui.dialog", json!({"name": "davSettings", "id": microsoft}));
     assert!(a.dialog.is_none());
+}
+
+#[test]
+fn an_exchange_account_is_not_offered_a_calendar_server_of_its_own() {
+    let (mut a, _) = app();
+    let ews = a
+        .execute(
+            "account.add",
+            json!({"email": "ada@corp.example", "kind": "exchange", "ews": {"url": "https://mail.corp.example/EWS/Exchange.asmx"}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(DavSettings::open(&a, ews).is_none(), "its calendars and contacts are the Exchange server's own");
+    // An account of calendars and address books alone is, of course.
+    let books = a.execute("account.add", json!({"email": "cal@example.org", "kind": "dav", "dav": {"calendarHomes": [CAL]}})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert!(DavSettings::open(&a, books).is_some());
 }
 
 #[test]
@@ -395,34 +412,26 @@ fn a_long_host_is_shown_by_the_end_that_holds_its_domain() {
     assert_eq!(crate::dav_settings::host_shown("https://dav.example.org:8443"), "dav.example.org:8443");
 }
 
-/// An Exchange server account's mail password never goes to a calendar server: not in Find, not
-/// in the job, whatever the settings say (#1971, fail-closed).
+/// An Exchange server account has no calendar server of its own to set up: its calendars, books
+/// and to-dos are the Exchange server's own (#252). A server its mailbox file still names never
+/// takes its mail password (#1971, fail-closed).
 #[test]
 fn an_exchange_server_accounts_mail_password_never_goes_to_its_calendar_servers() {
     let (mut a, id, shared) = finding();
     a.session.mailbox.account_mut(id).unwrap().kind = mailcraft_model::AccountKind::Exchange;
     a.passwords.insert(id, "mail".into());
-    // Find: the box is ticked and can't be cleared; without a password of their own, no search.
-    let mut d = DavSettings::open(&a, id).unwrap();
-    assert!(d.separate && d.forced && d.own_password());
-    d.separate = false;
-    assert!(d.own_password());
-    assert_eq!(d.find_password(&a), None);
-    assert!(!d.find(&a));
+    // Nothing to set up, and nothing asked of a calendar server.
+    assert!(DavSettings::open(&a, id).is_none(), "the window has no servers to show for it");
     assert!(shared.lock().unwrap().jobs.is_empty());
-    d.password = "own".into();
-    assert!(d.find(&a));
-    assert_eq!(shared.lock().unwrap().jobs[0].password, "own");
-    // The job: settings that say the mail password may go (a file's, say) are not obeyed.
+    // One the mailbox file kept: its own password always, never the account's mail one.
     a.session.mailbox.account_mut(id).unwrap().dav =
         Some(mailcraft_model::DavServer { calendar_homes: vec![format!("{CAL}/calendars/ada/")], ..Default::default() });
     assert!(!a.session.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
-    assert_eq!(a.dav_password(id, CAL), None);
+    assert!(a.session.mailbox.account(id).unwrap().dav_own_password(), "they always have a password of their own");
+    assert_eq!(a.dav_password(id, CAL), None, "the mail password is never sent there");
     assert_eq!(a.dav_origins_wanting_password(id), vec![CAL.to_string()], "File › Info asks for their own");
-    // Saved from the window, they have their own.
-    d.calendars = format!("{CAL}/calendars/ada/");
-    assert!(d.save(&mut a));
-    assert!(a.session.mailbox.account(id).unwrap().dav.as_ref().unwrap().separate_password);
+    // The one the owner gives it is kept, and used.
+    assert!(a.hold_dav_password(id, CAL, "own"));
     assert_eq!(a.dav_password(id, CAL).as_deref(), Some("own"));
 }
 
@@ -680,7 +689,7 @@ fn a_job_back_after_the_rule_changed_holds_nothing() {
     let (account, email, server, generation) = asked.lock().unwrap().clone().expect("a job went");
     a.execute("account.davSet", json!({"id": id, "separatePassword": false})).unwrap();
     let download = mailcraft_model::DavDownload { account, email, server, generation, signed_in: vec![CAL.into()], ..Default::default() };
-    answer.send(crate::dav_job::DavDone { download }).unwrap();
+    answer.send(crate::dav_job::DavDone { download, ..Default::default() }).unwrap();
     a.dav_tick();
     a.dav_tick();
     assert!(a.dav_passwords.is_empty(), "not held again");
@@ -764,172 +773,69 @@ fn a_read_under_way_when_turned_off_brings_nothing() {
     assert!(!a.secret_cache.contains_key(&key));
 }
 
-/// A search from the password typed for `CAL` (the box ticked when `own`, else the mail password
-/// goes), whose question about `asked_about` the owner answers `yes`, ending on calendars and
-/// contacts at `home`; `meanwhile` is what the owner does while it searches.
-fn found_elsewhere(own: bool, yes: bool, asked_about: &str, home: &str, meanwhile: impl FnOnce(&mut DavSettings)) -> (MailApp, Id, DavSettings) {
-    let (mut a, id, shared) = finding();
-    a.passwords.insert(id, "mail".into());
-    let mut d = DavSettings::open(&a, id).unwrap();
-    d.separate = true;
-    d.calendars = format!("{CAL}/.well-known/caldav");
-    d.password = "own".into();
-    d.password_typed();
-    d.separate = own;
-    assert!(d.find(&a));
-    let tell = shared.lock().unwrap().tell[0].clone();
-    tell.send(crate::dav_find::DavFindEvent::Question { host: asked_about.into(), why: mailcraft_model::DavFindQuestion::Elsewhere }).unwrap();
-    d.poll();
-    d.answer(yes);
-    meanwhile(&mut d);
-    let found = mailcraft_model::DavFound {
-        calendar_homes: vec![format!("{home}/calendars/ada/")],
-        contact_homes: vec![format!("{home}/addressbooks/ada/")],
-        calendars: 1,
-        address_books: 1,
-        ..Default::default()
-    };
-    tell.send(crate::dav_find::DavFindEvent::Finished(Ok(found))).unwrap();
-    d.poll();
-    // (What the window does each frame after taking in the search's end.)
-    d.separate = true;
-    d.drop_password_of_another_origin();
-    (a, id, d)
-}
-
-/// The password the search took goes along to the host the owner said yes to: Find fills that
-/// host in, and Save holds the password there, not for the address typed.
 #[test]
-fn a_password_goes_with_find_to_the_host_the_owner_said_yes_to() {
-    for (asked_about, home) in [("dav.example.net", ELSEWHERE), ("dav.example.net:8443", "https://dav.example.net:8443")] {
-        let (mut a, id, mut d) = found_elsewhere(true, true, asked_about, home, |_| {});
-        assert_eq!(d.calendars, format!("{home}/calendars/ada/"));
-        assert_eq!(d.password, "own", "kept for {asked_about}");
-        assert_eq!(d.typed_for.as_deref(), Some(home));
-        assert!(d.save(&mut a));
-        assert_eq!(a.dav_password(id, home).as_deref(), Some("own"));
-        // (Held for that host alone, not for the address typed.)
-        assert_eq!(a.dav_passwords.len(), 1, "{asked_about}");
-    }
+fn a_new_account_of_calendars_and_contacts_alone_is_added_with_its_servers() {
+    let (mut a, _) = app();
+    let mut d = DavSettings::adding(&a).expect("the window opens while the feature is on");
+    assert!(d.adding && d.account == 0);
+    d.name = "ada-dav@example.org".into();
+    d.username = "ada".into();
+    d.password = "dav-secret".into();
+    d.calendars = format!("{CAL}/calendars/ada/");
+    d.contacts = format!("{CARD}/addressbooks/ada/");
+    assert!(d.save(&mut a), "{}", d.error);
+    let made = a
+        .session
+        .mailbox
+        .accounts
+        .iter()
+        .find(|a| a.email == "ada-dav@example.org" && a.kind == mailcraft_model::AccountKind::Dav)
+        .expect("a calendars and contacts account");
+    let server = made.dav.clone().expect("with its servers");
+    assert_eq!(server.calendar_homes, vec![format!("{CAL}/calendars/ada/")]);
+    assert_eq!(server.contact_homes, vec![format!("{CARD}/addressbooks/ada/")]);
+    assert!(server.separate_password, "the servers have a password of their own");
+    assert!(made.incoming.is_none() && made.outgoing.is_none(), "no mail");
+    // The password is held for each of their origins, and no other.
+    assert_eq!(a.dav_passwords.get(&(made.id, CAL.into())).map(String::as_str), Some("dav-secret"));
+    assert_eq!(a.dav_passwords.get(&(made.id, CARD.into())).map(String::as_str), Some("dav-secret"));
+    assert_eq!(a.dav_passwords.len(), 2);
 }
 
-/// The password never follows to a host the owner said no to, or wasn't asked about: there it is
-/// typed again.
 #[test]
-fn a_password_goes_with_find_to_no_host_the_owner_didnt_say_yes_to() {
-    // (A plain host is asked about with its scheme: a yes about it covers no https one.)
-    for (yes, asked_about) in
-        [(false, "dav.example.net"), (true, "other.example.net"), (true, "dav.example.net:8443"), (true, "http://dav.example.net")]
-    {
-        let (mut a, _, mut d) = found_elsewhere(true, yes, asked_about, ELSEWHERE, |_| {});
-        assert!(d.password.is_empty(), "{yes} {asked_about}");
-        assert!(d.save(&mut a));
-        assert!(a.dav_passwords.is_empty(), "{yes} {asked_about}");
-    }
+fn a_new_account_is_not_made_without_a_name() {
+    let (mut a, _) = app();
+    let mut d = DavSettings::adding(&a).unwrap();
+    d.calendars = format!("{CAL}/calendars/ada/");
+    d.password = "dav-secret".into();
+    assert!(!d.save(&mut a));
+    assert!(d.error.contains("name"), "{}", d.error);
+    assert!(!a.session.mailbox.accounts.iter().any(|a| a.kind == mailcraft_model::AccountKind::Dav));
 }
 
-/// A yes is about the password the search took: the mail password, when the box was cleared for
-/// it and ticked again while it searched, or the field's before it was typed over. What is in the
-/// field then doesn't follow.
 #[test]
-fn only_the_password_the_search_took_follows_it() {
-    let ticked_again = |d: &mut DavSettings| d.separate = true;
-    let typed_over = |d: &mut DavSettings| {
-        d.password = "typed while it searched".into();
-        d.password_typed();
-    };
-    for (own, meanwhile) in [(false, &ticked_again as &dyn Fn(&mut DavSettings)), (true, &typed_over)] {
-        let (mut a, _, mut d) = found_elsewhere(own, true, "dav.example.net", ELSEWHERE, meanwhile);
-        assert_eq!(d.calendars, format!("{ELSEWHERE}/calendars/ada/"));
-        assert!(d.password.is_empty(), "{own}");
-        assert!(d.save(&mut a));
-        assert!(a.dav_passwords.is_empty(), "{own}");
-    }
-}
-
-/// A search with no address typed, from the password typed before any (the box ticked when `own`,
-/// else the mail password goes), ending on calendars and contacts at `home`: the host asks about
-/// each host in `asked` and the owner answers as it says; `meanwhile` is what the owner does while
-/// it searches.
-fn found_with_no_address(own: bool, asked: &[(&str, bool)], home: &str, meanwhile: impl FnOnce(&mut DavSettings)) -> (MailApp, Id, DavSettings) {
-    let (mut a, id, shared) = finding();
-    a.passwords.insert(id, "mail".into());
-    let mut d = DavSettings::open(&a, id).unwrap();
-    d.separate = true;
-    d.password = "own".into();
-    d.password_typed();
-    d.separate = own;
-    assert!(d.find(&a));
-    assert_eq!(d.typed_for, None);
-    let tell = shared.lock().unwrap().tell[0].clone();
-    for &(host, yes) in asked {
-        tell.send(crate::dav_find::DavFindEvent::Question { host: host.into(), why: mailcraft_model::DavFindQuestion::Elsewhere }).unwrap();
-        d.poll();
-        d.answer(yes);
-    }
-    meanwhile(&mut d);
-    let found = mailcraft_model::DavFound {
-        calendar_homes: vec![format!("{home}/calendars/ada/")],
-        contact_homes: vec![format!("{home}/addressbooks/ada/")],
-        calendars: 1,
-        address_books: 1,
-        ..Default::default()
-    };
-    tell.send(crate::dav_find::DavFindEvent::Finished(Ok(found))).unwrap();
-    d.poll();
-    // (What the window does each frame after taking in the search's end.)
-    d.separate = true;
-    d.drop_password_of_another_origin();
-    (a, id, d)
-}
-
-/// With no address typed the rule is the same: the password the search took goes along to the
-/// host Find fills in when the owner said yes to sending it there.
-#[test]
-fn with_no_address_a_password_goes_with_find_to_the_host_the_owner_said_yes_to() {
-    for (asked_about, home) in [("dav.example.net", ELSEWHERE), ("dav.example.net:8443", "https://dav.example.net:8443")] {
-        let (mut a, id, mut d) = found_with_no_address(true, &[(asked_about, true)], home, |_| {});
-        assert_eq!(d.calendars, format!("{home}/calendars/ada/"));
-        assert_eq!(d.password, "own", "kept for {asked_about}");
-        assert_eq!(d.typed_for.as_deref(), Some(home));
-        assert!(d.save(&mut a));
-        assert_eq!(a.dav_password(id, home).as_deref(), Some("own"));
-        assert_eq!(a.dav_passwords.len(), 1, "{asked_about}");
-    }
-}
-
-/// With no address typed, a host the owner said no to, or wasn't asked about (it answered without
-/// the password, which never went there), doesn't get the password either: the field is emptied,
-/// and Save holds nothing for it.
-#[test]
-fn with_no_address_a_password_goes_with_find_to_no_host_the_owner_didnt_say_yes_to() {
-    let cases: [&[(&str, bool)]; 5] =
-        [&[], &[("dav.example.net", false)], &[("other.example.net", true)], &[("dav.example.net:8443", true)], &[("http://dav.example.net", true)]];
-    for asked in cases {
-        let (mut a, _, mut d) = found_with_no_address(true, asked, ELSEWHERE, |_| {});
-        assert_eq!(d.calendars, format!("{ELSEWHERE}/calendars/ada/"), "{asked:?}");
-        assert!(d.password.is_empty(), "{asked:?}");
-        assert!(d.save(&mut a));
-        assert!(a.dav_passwords.is_empty(), "{asked:?}");
-    }
-}
-
-/// With no address typed, a yes is about the password the search took, too: not the field's
-/// when the mail password went and the box was ticked while it searched, nor one typed over it.
-#[test]
-fn with_no_address_only_the_password_the_search_took_follows_it() {
-    let ticked = |d: &mut DavSettings| d.separate = true;
-    let typed_over = |d: &mut DavSettings| {
-        d.password = "typed while it searched".into();
-        d.password_typed();
-    };
-    for (own, meanwhile) in [(false, &ticked as &dyn Fn(&mut DavSettings)), (true, &typed_over)] {
-        let (mut a, _, mut d) = found_with_no_address(own, &[("dav.example.net", true)], ELSEWHERE, meanwhile);
-        assert_eq!(d.calendars, format!("{ELSEWHERE}/calendars/ada/"));
-        assert!(d.password.is_empty(), "{own}");
-        assert!(d.save(&mut a));
-        assert!(a.dav_passwords.is_empty(), "{own}");
-    }
+fn a_new_account_may_be_named_anything_not_an_address() {
+    let (mut a, _) = app();
+    let mut d = DavSettings::adding(&a).unwrap();
+    // (A Nextcloud login need not be an e-mail address: the account's name may be any name.)
+    d.name = "nextcloud".into();
+    d.username = "ada".into();
+    d.password = "dav-secret".into();
+    d.calendars = format!("{CAL}/calendars/ada/");
+    assert!(d.save(&mut a), "{}", d.error);
+    let made = a
+        .session
+        .mailbox
+        .accounts
+        .iter()
+        .find(|a| a.kind == mailcraft_model::AccountKind::Dav && a.email == "nextcloud")
+        .expect("the account, named as it was");
+    assert_eq!(made.username, "ada", "the user name as typed");
+    // (Find needs an address to look in; a name that isn't one types the addresses instead.)
+    let mut again = DavSettings::adding(&a).unwrap();
+    again.name = "nextcloud".into();
+    again.password = "dav-secret".into();
+    assert!(!again.find(&a));
 }
 
 /// A mailbox opened from a file whose servers nobody confirmed searches nowhere: the addresses it
@@ -952,111 +858,13 @@ fn nothing_is_searched_in_a_mailbox_whose_servers_are_unconfirmed() {
     assert!(d.find(&a));
 }
 
-/// A JMAP account that signs in with a bearer token has no mail password to lend: Find never
-/// sends the token held for it to a calendar server, and the box can't be cleared (#2408).
 #[test]
-fn a_jmap_bearer_token_never_goes_to_a_calendar_server_from_find() {
-    let (mut a, id, shared) = finding();
-    let account = a.session.mailbox.account_mut(id).unwrap();
-    account.kind = mailcraft_model::AccountKind::Jmap;
-    account.jmap = Some(mailcraft_model::JmapServer { session: "https://jmap.example.org/session".into(), bearer: true });
-    account.dav = None;
-    a.passwords.insert(id, "token".into());
-    assert_eq!(a.mail_password_at_hand(id), None);
-    let mut d = DavSettings::open(&a, id).unwrap();
-    assert!(d.forced && d.own_password());
-    d.separate = false;
-    assert!(d.own_password());
-    assert_eq!(d.find_password(&a), None);
-    assert!(!d.find(&a));
-    assert!(shared.lock().unwrap().jobs.is_empty());
-}
-
-/// A search that signs in with the mail password at `CAL` and finds calendar homes on `CAL` and
-/// on `www`, an in-domain host that answered without asking for a password (so nobody asked the
-/// owner about it), after the questions in `asked` were answered as they say.
-fn found_unshown_home(asked: &[(&str, bool)]) -> (MailApp, Id, DavSettings) {
-    let (mut a, id, shared) = finding();
-    a.passwords.insert(id, "mail".into());
-    let mut d = DavSettings::open(&a, id).unwrap();
-    assert!(!d.own_password());
-    assert!(d.find(&a));
-    let tell = shared.lock().unwrap().tell[0].clone();
-    for (host, yes) in asked {
-        tell.send(crate::dav_find::DavFindEvent::Question { host: (*host).into(), why: mailcraft_model::DavFindQuestion::OwnDomain }).unwrap();
-        d.poll();
-        d.answer(*yes);
+fn the_file_info_tile_opens_the_window_to_add_an_account() {
+    let (mut a, _) = app();
+    let answer = a.execute("ui.dialog", json!({"name": "davSettings", "add": true})).expect("the dialog opens");
+    assert_eq!(answer["dialog"], json!("davSettings"));
+    match a.dialog.take() {
+        Some(crate::dialogs::Dialog::DavSettings(d)) => assert!(d.adding, "the window that adds one"),
+        _ => panic!("no add window"),
     }
-    let homes = vec![format!("{CAL}/cal/ada/"), "https://www.example.org/cal/".to_string()];
-    let found = mailcraft_model::DavFound { calendar_homes: homes, calendars: 2, ..Default::default() };
-    tell.send(crate::dav_find::DavFindEvent::Finished(Ok(found))).unwrap();
-    d.poll();
-    (a, id, d)
-}
-
-/// A home Find found on a host the owner never saw (only the first home is in the field) isn't
-/// kept by Save: the mail password would go there on its first 401, unasked (#2412). One on a
-/// host the owner said yes to is.
-#[test]
-fn save_keeps_no_home_on_a_host_the_owner_never_saw() {
-    const WWW: &str = "https://www.example.org";
-    let (mut a, id, mut d) = found_unshown_home(&[]);
-    assert_eq!(d.calendars, format!("{CAL}/cal/ada/"));
-    assert_eq!(d.unseen_origins(&a), vec![WWW.to_string()], "said in the window");
-    assert!(d.save(&mut a));
-    let account = a.session.mailbox.account(id).unwrap();
-    assert_eq!(account.dav.as_ref().unwrap().calendar_homes, vec![format!("{CAL}/cal/ada/")]);
-    assert!(account.dav_may_use_mail_password(CAL));
-    assert!(!account.dav_may_use_mail_password(WWW), "the mail password goes to an origin the owner never saw");
-
-    let (mut a, id, d) = found_unshown_home(&[("www.example.org", true)]);
-    assert!(d.unseen_origins(&a).is_empty());
-    let mut d = d;
-    assert!(d.save(&mut a));
-    assert!(a.session.mailbox.account(id).unwrap().dav_may_use_mail_password(WWW), "the owner said yes to it");
-
-    let (mut a, id, mut d) = found_unshown_home(&[("www.example.org", false)]);
-    assert!(d.save(&mut a));
-    assert!(!a.session.mailbox.account(id).unwrap().dav_may_use_mail_password(WWW), "the owner said no to it");
-}
-
-/// Homes kept already (saved, or confirmed with the file's servers) stay kept by a Save that
-/// leaves their field alone.
-#[test]
-fn homes_kept_already_on_other_hosts_stay_kept() {
-    let (mut a, id) = app();
-    let cal = [format!("{CAL}/calendars/ada/"), format!("{ELSEWHERE}/calendars/team/")];
-    a.execute("account.davSet", json!({"id": id, "calendarHomes": cal})).unwrap();
-    let mut d = DavSettings::open(&a, id).unwrap();
-    assert!(d.unseen_origins(&a).is_empty());
-    d.username = "ada-dav".into();
-    assert!(d.save(&mut a));
-    assert_eq!(a.session.mailbox.account(id).unwrap().dav.clone().unwrap().calendar_homes, cal);
-}
-
-/// The window is for the account of the mailbox it was opened in: once another takes its place
-/// (File › Open, the control channel, an agent), whose account may have the same id, it goes, and
-/// what was typed there is neither saved nor held, nor searched with, for the other's (#2412).
-#[test]
-fn the_window_goes_when_another_mailbox_takes_the_place_of_this_one() {
-    let (mut a, id, shared) = finding();
-    a.execute("ui.dialog", json!({"name": "davSettings", "id": id})).unwrap();
-    assert!(matches!(a.dialog, Some(crate::dialogs::Dialog::DavSettings(_))));
-    let mut d = DavSettings::open(&a, id).unwrap();
-    d.calendars = format!("{CAL}/cal/ada/");
-    d.separate = true;
-    d.password = "typed for the first mailbox".into();
-    d.password_typed();
-    // Another mailbox whose account has the same id.
-    let mut other = a.session.mailbox.clone();
-    other.account_mut(id).unwrap().email = "bob@example.net".into();
-    a.session.replace_mailbox(other, None);
-    // (Before the window has looked, too.)
-    assert!(!d.find(&a));
-    assert!(shared.lock().unwrap().jobs.is_empty());
-    assert!(!d.save(&mut a));
-    assert!(a.session.mailbox.account(id).unwrap().dav.is_none());
-    assert!(a.dav_passwords.is_empty());
-    a.drop_secrets_if_replaced();
-    assert!(a.dialog.is_none());
 }

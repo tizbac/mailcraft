@@ -1,0 +1,1 @@
+| 2026-12-02 | Answering an invitation on a calendar server (CalDAV) account makes the meeting in one of the account's calendars the server lets new events into, and it goes up with the next Send/Receive; the organizer's cancellation of it then calls it off |

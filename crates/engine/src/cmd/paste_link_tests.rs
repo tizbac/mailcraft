@@ -351,11 +351,13 @@ fn an_address_stops_at_a_picture() {
 fn an_address_stops_at_a_table() {
     let cell = TableCell {
         lines: vec![vec![CellText { text: "https://example.org/cell".into(), style: Style::default() }]],
+        image: None,
         header: false,
         colspan: 1,
         rowspan: 1,
         background: None,
         alignment: CellAlignment::Left,
+        borders: Default::default(),
     };
     let table = Arc::new(PastedTable::new(1, vec![vec![cell]]).unwrap());
     let out = super::autolink_rich(address_then(Run::table(Arc::clone(&table))));

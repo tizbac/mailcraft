@@ -219,6 +219,8 @@ pub fn mi(ui: &mut Ui, app: &mut MailApp, label: &str, id: &str, params: Value) 
     let sc = shortcut_text(app, id);
     let enabled = app.enabled(id);
     let resp = ui.add_enabled(enabled, egui::Button::new(tl!(label)).shortcut_text(sc).min_size(vec2(190.0, 0.0)));
+    // Where it is, so the control channel and a test can reach it by its name.
+    app.hit.add("menuItem", crate::ribbon::hit_id(label), resp.rect);
     if resp.clicked() {
         let _ = app.run(id, params);
         ui.close();
@@ -232,6 +234,7 @@ pub fn mi_check(ui: &mut Ui, app: &mut MailApp, label: &str, checked: bool, id: 
     let mark = if checked { mark } else { mark.color(Color32::TRANSPARENT) };
     let enabled = app.enabled(id);
     let resp = ui.add_enabled(enabled, egui::Button::new((mark, tl!(label))).selected(checked).min_size(vec2(190.0, 0.0)));
+    app.hit.add("menuItem", crate::ribbon::hit_id(label), resp.rect);
     if resp.clicked() {
         let _ = app.run(id, params);
         ui.close();

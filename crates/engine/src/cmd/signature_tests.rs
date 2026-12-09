@@ -439,7 +439,8 @@ fn an_html_signature_edited_in_the_message_goes_out_as_edited() {
     run(&mut s, "compose.formatHtml", json!({}));
     let id = run(&mut s, "compose.send", json!({}))["id"].as_u64().unwrap();
     let html = s.mailbox.message(id).unwrap().body.html.clone().unwrap();
-    assert!(html.contains("PhD") && !html.contains("<table"), "{html}");
+    // The copy went out as edited: the signature's own web picture and tracking are not in it.
+    assert!(html.contains("PhD") && !html.contains("logo.example") && !html.contains("track.example"), "{html}");
     // In plain text, the words alone.
     run(&mut s, "mail.new", json!({"to": "maya@lumen.example", "body": "Hello"}));
     run(&mut s, "compose.formatPlain", json!({}));
@@ -514,7 +515,7 @@ fn a_caret_never_stays_in_an_html_signature_that_is_not_shown() {
     run(&mut s, "compose.select", json!({"from": end}));
     run(&mut s, "compose.type", json!({"text": "!"}));
     let c = s.compose.as_ref().unwrap();
-    assert!(c.signature_unedited() && c.body.text().text().starts_with("Hello\n!\nAvery Quinn"), "{:?}", c.body.text().text());
+    assert!(c.signature_unedited() && c.body.text().text().starts_with("Hello\n!\n"), "{:?}", c.body.text().text());
     // Nor does an undo put it back there.
     run(&mut s, "edit.undo", json!({}));
     let c = s.compose.as_ref().unwrap();
@@ -614,4 +615,113 @@ fn a_signature_an_earlier_version_named_is_found_by_that_name() {
     run(&mut s, "signature.set", json!({"name": "\u{200b}", "text": "Again"}));
     assert_eq!(s.mailbox.signature("\u{200b}").map(|x| x.plain()), Some("Again".to_string()));
     assert!(s.run("signature.set", &json!({"name": "\u{200c}", "text": "New"})).is_err());
+}
+
+#[test]
+fn a_table_can_be_put_in_an_open_signature() {
+    let mut s = session();
+    run(&mut s, "signature.open", json!({"name": "Standard"}));
+    run(&mut s, "compose.select", json!({"from": 0}));
+    run(&mut s, "insert.table", json!({"rows": 2, "columns": 3}));
+    let text = s.signature_edit.as_ref().unwrap().body.text().clone();
+    let grid = text
+        .paragraphs()
+        .iter()
+        .find_map(|p| p.runs.iter().find_map(|r| r.table.as_ref()))
+        .unwrap_or_else(|| panic!("no grid in {:?}", text.to_plain()));
+    assert_eq!((grid.columns(), grid.rows().len()), (3, 2));
+    run(&mut s, "signature.save", json!({}));
+    // It stays a table in the signature, not flattened to text.
+    let sig = s.mailbox.signature("Standard").unwrap();
+    assert!(sig.body().paragraphs().iter().flat_map(|p| &p.runs).any(|r| r.table.is_some()), "{:?}", sig.plain());
+}
+
+#[test]
+fn an_html_table_pasted_into_a_signature_is_a_table_to_type_in() {
+    let mut s = session();
+    run(&mut s, "signature.set", json!({"name": "Pasted", "text": ""}));
+    run(&mut s, "signature.open", json!({"name": "Pasted"}));
+    run(
+        &mut s,
+        "edit.paste",
+        json!({
+            "html": "<table><tr><td><b>One</b></td><td>Two</td></tr><tr><td>Three</td><td>Four</td></tr></table>",
+            "text": "One\tTwo\nThree\tFour",
+        }),
+    );
+    let from = {
+        let text = &s.signature_edit.as_ref().unwrap().body.text();
+        (0..text.len()).find(|at| text.table_at(*at).is_some()).expect("a table in the signature")
+    };
+    let table = s.signature_edit.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!((table.rows().len(), table.columns()), (2, 2));
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("One"));
+    // The cells are the owner's to type in, as in a message.
+    run(&mut s, "table.cellEdit", json!({"from": from, "row": 0, "cell": 0, "at": 0}));
+    run(&mut s, "table.cellType", json!({"text": "x"}));
+    let table = s.signature_edit.as_ref().unwrap().body.text().table_at(from).expect("the table");
+    assert_eq!(table.cell_text(0, 0).as_deref(), Some("xOne"));
+    run(&mut s, "signature.save", json!({}));
+    let sig = s.mailbox.signature("Pasted").unwrap();
+    assert!(sig.body().paragraphs().iter().flat_map(|p| &p.runs).any(|r| r.table.is_some()), "{:?}", sig.plain());
+}
+
+#[test]
+fn a_pasted_signature_embeds_the_pictures_its_html_names_on_the_web() {
+    let mut s = session();
+    run(&mut s, "signature.set", json!({"name": "Pasted", "text": ""}));
+    run(&mut s, "signature.open", json!({"name": "Pasted"}));
+    let html = r#"<p>Logo <img src="https://lumen.example/logo.png" alt="logo"></p><table><tr><td>One</td><td>Two</td></tr></table>"#;
+    let pasted = run(
+        &mut s,
+        "edit.paste",
+        json!({
+            "html": html,
+            "text": "Logo \nOne\tTwo",
+            "pictures": [{"url": "https://lumen.example/logo.png", "data": png(), "file": "logo.png"}],
+        }),
+    );
+    assert!(pasted.get("note").is_none(), "the picture was embedded, not left out: {pasted}");
+    let e = s.signature_edit.as_ref().unwrap();
+    let pictures = e.signature.pictures();
+    assert_eq!(pictures.len(), 1);
+    let id = pictures[0].id;
+    assert_eq!(e.body.text().pictures(), [id]);
+    // The table beside it is a table to type in.
+    let from = {
+        let text = &e.body.text();
+        (0..text.len()).find(|at| text.table_at(*at).is_some()).unwrap_or_else(|| panic!("no table in {text:?}"))
+    };
+    run(&mut s, "table.cellEdit", json!({"from": from, "row": 0, "cell": 0, "at": 0}));
+    run(&mut s, "table.cellType", json!({"text": "x"}));
+    assert_eq!(s.signature_edit.as_ref().unwrap().body.text().table_at(from).and_then(|t| t.cell_text(0, 0)).as_deref(), Some("xOne"));
+    // Kept on Save, and sent as the signature's own picture.
+    run(&mut s, "signature.save", json!({}));
+    let sig = s.mailbox.signature("Pasted").unwrap();
+    assert_eq!(sig.pictures().len(), 1);
+    assert!(sig.body().pictures() == [id]);
+    let sent = mailcraft_mime_model::rich::signature_html(sig, &|p| format!("p{}", p.id));
+    assert!(sent.contains("cid:p1"), "{sent}");
+}
+
+#[test]
+fn an_html_signature_brought_back_to_rich_text_keeps_its_table() {
+    let mut s = session();
+    run(&mut s, "signature.set", json!({"name": "Html", "text": ""}));
+    run(&mut s, "signature.html", json!({"name": "Html", "html": "<p>Hi</p><table><tr><td>One</td><td>Two</td></tr></table>"}));
+    run(&mut s, "signature.open", json!({"name": "Html"}));
+    // The Rich text button: the signature becomes the rich text of what its HTML made.
+    run(&mut s, "signature.html", json!({"html": null}));
+    let from = {
+        let text = s.signature_edit.as_ref().unwrap().body.text();
+        (0..text.len()).find(|at| text.table_at(*at).is_some()).expect("a table in the signature")
+    };
+    assert_eq!(s.signature_edit.as_ref().unwrap().body.text().table_at(from).and_then(|t| t.cell_text(0, 0)).as_deref(), Some("One"));
+    // And its cells are typed in, as a table put there by Insert › Table is.
+    run(&mut s, "table.cellEdit", json!({"from": from, "row": 0, "cell": 0, "at": 0}));
+    run(&mut s, "table.cellType", json!({"text": "x"}));
+    assert_eq!(s.signature_edit.as_ref().unwrap().body.text().table_at(from).and_then(|t| t.cell_text(0, 0)).as_deref(), Some("xOne"));
+    run(&mut s, "signature.save", json!({}));
+    let sig = s.mailbox.signature("Html").unwrap();
+    assert!(sig.body().paragraphs().iter().flat_map(|p| &p.runs).any(|r| r.table.is_some()), "{:?}", sig.plain());
 }

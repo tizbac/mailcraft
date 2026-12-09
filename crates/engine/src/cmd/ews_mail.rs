@@ -34,7 +34,7 @@
 use mailcraft_model::sync::{
     ArchiveSeen, ChangeOutcome, EwsFetchRequest, EwsFolderState, EwsMailRequest, EwsMailResult, EwsResolveRequest, EwsScope, FolderChange,
     FolderChangeDone, GraphFetchResult, MAX_DRAFTS, MAX_EWS_STATE_BYTES, MAX_EWS_STATES, MAX_FOLDER_CHANGES, MAX_MESSAGE_CHANGES, MAX_RESOLVE_TEXT,
-    MAX_RESOLVE_TEXTS, MessageOutcome, SendOutcome, SyncPhase, one_line,
+    MAX_RESOLVE_TEXTS, MessageOutcome, SendOutcome, SyncPhase, UnreadWhy, one_line,
 };
 use mailcraft_model::{Account, AccountKind, EwsServer, FolderKind, Id, Mailbox};
 use serde_json::{Value, json};
@@ -174,6 +174,7 @@ fn base(s: &Session, account: Id) -> Result<EwsMailRequest, CmdError> {
         username: server.username.clone(),
         trusted: server.trusted.clone(),
         archive: a.is_archive(),
+        sent_no_copy: !s.prefs.sent_copy,
         ..Default::default()
     })
 }
@@ -611,7 +612,16 @@ fn take_in(s: &mut Session, result: EwsMailResult) -> CmdResult {
     for done in &result.sent {
         let sent_at = s.now();
         let mut notices = Vec::new();
-        if super::graph_send::send_done_at(&mut s.mailbox, account, done, s.interface_language, &mut refused, &mut notices, Some(sent_at)) {
+        if super::graph_send::send_done_at(
+            &mut s.mailbox,
+            account,
+            done,
+            s.interface_language,
+            &mut refused,
+            s.prefs.sent_unread,
+            &mut notices,
+            Some(sent_at),
+        ) {
             refused.extend(notices);
             sent += usize::from(matches!(done.outcome, SendOutcome::Sent));
             taken.updated += 1;
@@ -698,7 +708,7 @@ fn take_in(s: &mut Session, result: EwsMailResult) -> CmdResult {
     // The run's end: what its fresh reads left out goes, when every folder was read and it went
     // well (the host says `whole` of such a run only).
     // A page lost anywhere in the run, not in this piece alone, keeps the end from sweeping.
-    if cut || left_out > 0 || !result.blocked.is_empty() {
+    if cut || left_out > 0 || !result.blocked.is_empty() || !result.unread.is_empty() {
         s.ews_run_cut.insert(account);
     }
     let run_cut = s.ews_run_cut.contains(&account);
@@ -750,24 +760,76 @@ fn take_in(s: &mut Session, result: EwsMailResult) -> CmdResult {
         errors.insert(0, mailcraft_i18n::fmt(lang.t("The certificate of the server of {name} needs your say"), &[("name", &name)]));
     }
     // The folders that hold a change that can't be taken in stay where they were, and are named as
-    // the owner knows them (no id, no state): one line each, up to a few.
-    let blocked: Vec<String> = result
-        .blocked
-        .iter()
-        .filter_map(|id| s.mailbox.folder_by_server(account, id).and_then(|f| s.mailbox.folder(f)).map(|f| sync_progress::shown(&f.name)))
-        .take(MAX_BLOCKED_SHOWN)
-        .collect();
-    for folder in &blocked {
-        errors.push(mailcraft_i18n::fmt(lang.t("{folder} couldn't be read from the server"), &[("folder", folder)]));
+    // the owner knows them (no id, no state), with what kind of change it was and, when the answer
+    // had one, the subject of its item: one line each, up to a few.
+    let reasons: std::collections::HashMap<&str, &mailcraft_model::sync::UnreadableChange> =
+        result.unreadable.iter().map(|change| (change.folder.as_str(), change)).collect();
+    let mut blocked: Vec<String> = Vec::new();
+    for id in result.blocked.iter().take(MAX_BLOCKED_SHOWN) {
+        let Some(folder) = s.mailbox.folder_by_server(account, id).and_then(|f| s.mailbox.folder(f)) else { continue };
+        let name = sync_progress::shown(&folder.name);
+        let line = match reasons.get(id.as_str()) {
+            Some(change) if !change.subject.is_empty() => mailcraft_i18n::fmt(
+                lang.t("{folder}: “{subject}” couldn't be read from the server"),
+                &[("folder", &name), ("subject", &sync_progress::shown(&change.subject))],
+            ),
+            Some(change) if !change.kind.is_empty() => {
+                mailcraft_i18n::fmt(lang.t("{folder}: the server's {kind} couldn't be taken in"), &[("folder", &name), ("kind", &change.kind)])
+            }
+            _ => mailcraft_i18n::fmt(lang.t("{folder} couldn't be read from the server"), &[("folder", &name)]),
+        };
+        blocked.push(name);
+        errors.push(line);
+    }
+    // A folder that couldn't be read at all is named too, with the server's code or why it gave
+    // none: a failing folder is not just "some folder". An id the mailbox doesn't know is
+    // left out; when none of them can be named, the old line stands.
+    let mut any_named = false;
+    for unread in &result.unread {
+        let Some(folder) = s.mailbox.folder_by_server(account, &unread.folder).and_then(|f| s.mailbox.folder(f)) else { continue };
+        any_named = true;
+        if blocked.len() >= MAX_BLOCKED_SHOWN {
+            continue;
+        }
+        let name = sync_progress::shown(&folder.name);
+        let line = if !unread.code.is_empty() {
+            mailcraft_i18n::fmt(lang.t("{folder} couldn't be read from the server ({code})"), &[("folder", &name), ("code", &unread.code)])
+        } else {
+            match unread.why {
+                UnreadWhy::TooLarge => {
+                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer was larger than MailCraft reads"), &[("folder", &name)])
+                }
+                UnreadWhy::Malformed => {
+                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer wasn't a document MailCraft could read"), &[("folder", &name)])
+                }
+                UnreadWhy::Unexpected => {
+                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer wasn't the answer to the request"), &[("folder", &name)])
+                }
+                UnreadWhy::Status(status) => mailcraft_i18n::fmt(
+                    lang.t("{folder}: the server answered with HTTP status {status}"),
+                    &[("folder", &name), ("status", &status.to_string())],
+                ),
+                UnreadWhy::Lost => mailcraft_i18n::fmt(lang.t("{folder}: the server stopped answering"), &[("folder", &name)]),
+                UnreadWhy::Code => mailcraft_i18n::fmt(lang.t("{folder} couldn't be read from the server"), &[("folder", &name)]),
+            }
+        };
+        blocked.push(name);
+        errors.push(line);
+    }
+    if !any_named && !result.unread.is_empty() {
+        errors.push(lang.t("Some folders couldn't be read from the server").to_string());
     }
     // Send/Receive Progress: where the run is, what it brought, what went wrong.
-    let step = match (&result.progress, &result.folders) {
-        (Some(progress), _) => {
+    let step = match (&result.up, &result.progress, &result.folders) {
+        // (The changes that went up: how many of how many, no folder, so that a long push shows a
+        // bar moving rather than a spinner saying only that it is at the folders.)
+        (Some(up), _, _) => Some((SyncPhase::Folders, String::new(), up.done.min(up.total), up.total)),
+        (None, Some(progress), _) => {
             let name = s.mailbox.folder_by_server(account, &progress.folder).and_then(|f| s.mailbox.folder(f)).map(|f| f.name.as_str());
             Some((SyncPhase::NewMail, sync_progress::shown(name.unwrap_or_default()), progress.read.min(progress.total), progress.total))
         }
-        (None, Some(_)) => Some((SyncPhase::Folders, String::new(), 0, 0)),
-        (None, None) => None,
+        (None, None, Some(_)) => Some((SyncPhase::Folders, String::new(), 0, 0)),
+        (None, None, None) => None,
     };
     let piece = Piece {
         step,

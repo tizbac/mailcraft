@@ -1003,6 +1003,28 @@ fn serve_imap(stream: TcpStream, shared: Arc<Mutex<ImapWorld>>) {
                 world.subscribed.push(name);
                 reply.extend(format!("{tag} OK done\r\n").bytes());
             }
+            // `"old" "new"`: the mailbox is renamed, or moved under another one, taking
+            // everything below it along (RFC 3501 §6.2.4).
+            "RENAME" => {
+                let names = words(args);
+                let (from, to) = (names.first().cloned().unwrap_or_default(), names.get(1).cloned().unwrap_or_default());
+                if from.is_empty() || !world.mailboxes.iter().any(|m| m.raw.eq_ignore_ascii_case(&from)) {
+                    reply.extend(format!("{tag} NO [NONEXISTENT] no such mailbox\r\n").bytes());
+                } else if to.is_empty() || world.mailboxes.iter().any(|m| m.raw.eq_ignore_ascii_case(&to)) {
+                    reply.extend(format!("{tag} NO [ALREADYEXISTS] there is no room for that mailbox\r\n").bytes());
+                } else {
+                    let delimiter = world.delimiter.unwrap_or('/');
+                    let below = format!("{from}{delimiter}");
+                    for mailbox in &mut world.mailboxes {
+                        if mailbox.raw.eq_ignore_ascii_case(&from) {
+                            mailbox.raw = to.clone();
+                        } else if mailbox.raw.starts_with(&below) {
+                            mailbox.raw = format!("{to}{delimiter}{}", &mailbox.raw[below.len()..]);
+                        }
+                    }
+                    reply.extend(format!("{tag} OK moved\r\n").bytes());
+                }
+            }
             "APPEND" => {
                 // `"name" (flags) "date" {size}`, flags and date as the client likes: the message
                 // follows the go-ahead.

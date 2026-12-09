@@ -354,7 +354,7 @@ impl crate::Account {
     pub fn may_have_dav(&self) -> bool {
         !self.is_shared()
             && !self.is_archive()
-            && matches!(self.kind, crate::AccountKind::Imap | crate::AccountKind::Jmap | crate::AccountKind::Exchange)
+            && matches!(self.kind, crate::AccountKind::Imap | crate::AccountKind::Jmap | crate::AccountKind::Exchange | crate::AccountKind::Dav)
     }
 
     /// Whether the account's mail secret never goes to a calendar or contacts server, whatever a

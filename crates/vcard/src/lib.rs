@@ -14,6 +14,7 @@ mod key;
 #[cfg(test)]
 mod key_tests;
 mod lines;
+pub mod patch;
 mod read;
 #[cfg(test)]
 mod tests;

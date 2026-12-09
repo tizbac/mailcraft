@@ -1,0 +1,1 @@
+- **An Exchange server account's address books and to-do lists are kept both ways**: the books and lists the server gives, and every contact and to-do, come down after its mail; what is made, changed or deleted here goes up first, into its book or list, with the `ChangeKey` it was made on so a copy the server changed since is a conflict the window asks about, never put over.

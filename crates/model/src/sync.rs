@@ -149,6 +149,15 @@ pub struct SyncRequest {
     pub folders: Vec<FolderState>,
     /// Messages waiting in the Outbox, to send first.
     pub outbox: Vec<Message>,
+    /// The copy of each message that is sent is put in the server's Sent Items unread
+    /// (`file.options` `sentUnread`): its `\Seen` flag is left off the `APPEND`. Off: marked
+    /// read, as Outlook does.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sent_unread: bool,
+    /// No copy of what is sent is put in Sent Items (`file.options` `sentCopy`, off): the server's
+    /// `APPEND` is not made. Off (the default): the copy is kept.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sent_no_copy: bool,
     /// How many of each folder's newest messages to have here (older ones come down when this
     /// grows); 0 means no limit.
     pub max_per_folder: u32,
@@ -161,6 +170,16 @@ pub struct SyncRequest {
     /// has for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ops: Vec<RemoteOp>,
+    /// Folders made here that the server has yet to have, each to be made before anything is
+    /// moved: a folder the owner made gets its own mailbox, not only when a message goes into
+    /// it. The shallowest first, so a parent is made before a folder inside it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub make_folders: Vec<MakeFolder>,
+    /// Folders moved or renamed here whose mailboxes the server hasn't heard of yet, asked
+    /// after `make_folders`, so a folder moved into one made in the same run goes to the
+    /// mailbox just made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub move_folders: Vec<MoveFolder>,
     /// Messages to put on the server, moved or copied into the account's folders from another
     /// account or from this computer (#451); after `ops`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -181,6 +200,9 @@ pub struct SyncRequest {
 /// Most moves between Gmail's categories asked of Gmail's API in one run ([`SyncRequest::gmail_moves`]):
 /// the rest wait for the next.
 pub const MAX_GMAIL_MOVES: usize = 500;
+/// Most mailboxes one run moves for folders the owner moved here ([`SyncRequest::move_folders`]);
+/// the rest wait for the next run.
+pub const MAX_MOVE_FOLDERS: usize = 1_000;
 
 /// One message moved to another of Gmail's categories here ([`SyncRequest::gmail_moves`]), or one
 /// Gmail took the move of ([`SyncResult::gmail_moved`]).
@@ -193,6 +215,52 @@ pub struct GmailMove {
     pub id: u64,
     /// The category it goes to.
     pub category: crate::GmailCategory,
+}
+
+/// A folder made here that the server has yet to have ([`SyncRequest::make_folders`]): the
+/// names `create` below `to`, the server path of the nearest folder above it that the server
+/// has (empty: the top level). The same shape as [`RemoteOp::Move`]'s destination, for a folder
+/// with no message in it yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MakeFolder {
+    /// The folder here to give a mailbox.
+    pub folder: Id,
+    /// The server path of the nearest folder above it the server has; empty for the top level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// The names of the mailboxes to make below `to`, outermost first.
+    pub create: Vec<String>,
+}
+
+/// A mailbox the owner moved or renamed here ([`SyncRequest::move_folders`]): the mailbox
+/// `from`, to sit where `to` and `create` say — the same place [`MakeFolder`] describes, with
+/// the mailbox it has now beside it. IMAP's `RENAME` takes a mailbox and everything below it,
+/// so a folder moved here takes its mail with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MoveFolder {
+    /// The folder here whose mailbox the server is to move.
+    pub folder: Id,
+    /// The mailbox it has now, as the server's last listing gave it.
+    pub from: String,
+    /// The server path of the nearest folder above it the server has; empty for the top level.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// The names below `to`, outermost first, the last being the mailbox's own name.
+    pub create: Vec<String>,
+}
+
+/// A mailbox the server moved ([`SyncResult::renamed`]): the folder here, the mailbox it had,
+/// and the path it has now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Renamed {
+    pub folder: Id,
+    /// The mailbox as it was, so the folders below it can be followed to their new paths.
+    pub from: String,
+    /// The path it has on the server now.
+    pub remote: String,
 }
 
 /// A message to put in one of the server's mailboxes ([`SyncRequest::places`]).
@@ -233,6 +301,8 @@ impl std::fmt::Debug for SyncRequest {
             .field("folders", &self.folders.len())
             .field("outbox", &self.outbox.len())
             .field("ops", &self.ops.len())
+            .field("make_folders", &self.make_folders.len())
+            .field("move_folders", &self.move_folders.len())
             .field("places", &self.places.len())
             .field("gmail_moves", &self.gmail_moves.len())
             .finish()
@@ -620,6 +690,10 @@ pub struct GraphFetchResult {
     /// host's own cap): they wait until the owner opens them on a device that takes them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub too_large: Vec<String>,
+    /// Why each message of `failed` couldn't be fetched: its server id, a safe reason (a server
+    /// code or a kind, never text it wrote), and the answer itself when it couldn't be used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<FetchFailure>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
     /// The server could not be reached: whatever wasn't fetched waits until it can.
@@ -640,6 +714,18 @@ pub struct GraphFetchResult {
 pub struct GraphFetched {
     pub id: String,
     pub mime: Vec<u8>,
+}
+
+/// Why a message couldn't be fetched whole: what the server said or which way its answer failed,
+/// in safe words, and the answer itself when it couldn't be used (for a host to write where the
+/// owner can look at it; it may hold mail).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FetchFailure {
+    pub id: String,
+    pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Box<ews::BadAnswer>>,
 }
 
 /// A value from a mailbox file, or `None` when what the file holds in its place isn't one (a
@@ -933,6 +1019,14 @@ pub struct SyncResult {
     /// Mailboxes made on the server, whether or not the move they were made for went through.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub created: Vec<Created>,
+    /// What became of [`SyncRequest::move_folders`]: the mailboxes the server moved, with the
+    /// path they have now. One that isn't here failed or wasn't tried, and is asked again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed: Vec<Renamed>,
+    /// Mailboxes that came along with one the server moved: everything below a moved mailbox
+    /// moves with it, so the folders here that followed those paths follow the new ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_paths: Vec<Renamed>,
     /// What became of [`SyncRequest::places`]: the messages the server took. One that isn't here
     /// nor in `unplaced` wasn't tried, or its answer was lost, and is put there again next time.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1026,6 +1120,8 @@ impl SyncResult {
             + self.moved.len()
             + self.deleted.len()
             + self.created.len()
+            + self.renamed.len()
+            + self.moved_paths.len()
             + self.placed.len()
             + self.unplaced.len()
             + self.gmail_moved.len()
@@ -1070,6 +1166,8 @@ impl SyncResult {
             moved: _,
             deleted: _,
             created: _,
+            renamed: _,
+            moved_paths: _,
             placed: _,
             unplaced: _,
             gmail_moved: _,
@@ -1115,6 +1213,8 @@ impl SyncResult {
         self.moved.extend(later.moved);
         self.deleted.extend(later.deleted);
         self.created.extend(later.created);
+        self.renamed.extend(later.renamed);
+        self.moved_paths.extend(later.moved_paths);
         self.placed.extend(later.placed);
         self.unplaced.extend(later.unplaced);
         self.gmail_moved.extend(later.gmail_moved);

@@ -492,6 +492,7 @@ fn new(s: &mut Session, v: &Value) -> CmdResult {
 fn rename(s: &mut Session, v: &Value) -> CmdResult {
     let id = not_servers(s, v)?;
     s.mailbox.rename_folder(id, p::req_str(v, "name")?)?;
+    super::account::note_folder_move(&mut s.mailbox, id);
     Ok(json!({"id": id, "path": s.mailbox.folder_path(id)}))
 }
 
@@ -503,6 +504,7 @@ fn move_folder(s: &mut Session, v: &Value) -> CmdResult {
         None => return Err(bad("`parent` (a folder id, or null for the top level) is required")),
     };
     s.mailbox.move_folder(id, parent)?;
+    super::account::note_folder_move(&mut s.mailbox, id);
     Ok(json!({"id": id, "path": s.mailbox.folder_path(id)}))
 }
 

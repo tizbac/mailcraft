@@ -495,6 +495,22 @@ impl Signature {
         Ok(id)
     }
 
+    /// Take a picture into the signature without putting it in the text (a table cell shows it):
+    /// its id.
+    pub fn store_picture(&mut self, name: &str, data: Vec<u8>, alt: Option<&str>) -> Result<u32, ModelError> {
+        if self.html.is_some() {
+            return Err(ModelError::Invalid("an HTML signature shows pictures from their web address: switch it to rich text to add one".into()));
+        }
+        let mime = self.check(&data, None)?;
+        // (Never one given out before: past the last there is, none is added.)
+        let id = self.pictures.iter().map(|p| p.id).fold(0, u32::max).checked_add(1).ok_or_else(|| ModelError::Invalid(NO_PICTURE_ID.into()))?;
+        let name: String = name.chars().filter(|c| !c.is_control()).take(255).collect();
+        // By default the file's name without its extension describes it.
+        let alt = alt.map_or_else(|| name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).replace(['_', '-'], " "), str::to_string);
+        self.pictures.push(Picture { id, name, mime: mime.to_string(), data: Arc::new(data), width: None, alt: clean_alt(&alt) });
+        Ok(id)
+    }
+
     /// Change the width a picture is shown at (`Some(None)`: its own) and its description.
     pub fn set_picture(&mut self, id: u32, width: Option<Option<u16>>, alt: Option<&str>) -> Result<(), ModelError> {
         let p = self.pictures.iter_mut().find(|p| p.id == id).ok_or_else(|| ModelError::Invalid(format!("no picture {id} in this signature")))?;

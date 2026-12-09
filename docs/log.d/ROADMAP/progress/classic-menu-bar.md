@@ -1,0 +1,1 @@
+| 2026-12-04 | A third ribbon layout, Classic Menus (`ui.ribbonMode` "menus"): the ribbon's tabs and band are replaced by a bar of File, Edit, View, Insert, Format, Tools and Help holding every command the ribbon describes, chosen in View › Layout or File › Options › General |

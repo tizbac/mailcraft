@@ -1,0 +1,1 @@
+- **An Exchange server account's card says where its calendars are**: its calendars, address books and to-dos come from the Exchange server itself, so File › Info no longer offers to set up a calendar server beside it.

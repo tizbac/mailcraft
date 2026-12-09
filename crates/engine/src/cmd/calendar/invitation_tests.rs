@@ -5,7 +5,10 @@
 //! organizer is the sender's word.
 
 use mailcraft_model::remote::{EventsDownload, RemoteEvent};
-use mailcraft_model::{Address, Attachment, Attendee, FolderKind, Id, Message};
+use mailcraft_model::{
+    Address, Attachment, Attendee, DavAsk, DavCalendar, DavCreate, DavDownload, DavListing, DavRead, DavReadState, FolderKind, Id, Message, Response,
+    ShowAs,
+};
 use mailcraft_time::{Date, DateTime, Timestamp};
 use serde_json::{Value, json};
 
@@ -227,4 +230,104 @@ fn an_answered_request_outside_the_inbox_stays_where_it_is() {
     s.mailbox_changed();
     let removed = run(&mut s, "calendar.removeCancelled", json!({"message": cancel}));
     assert_eq!((removed["deleted"].as_bool(), s.mailbox.message(cancel).map(|m| m.folder)), (Some(false), Some(filed)));
+}
+
+const WORK: &str = "https://dav.example.org/cal/ada/work/";
+
+/// An account with a calendar server (#209), and one of its calendars here.
+fn dav_session() -> (Session, Id) {
+    let (mut s, id) = session();
+    s.dav_enabled = true;
+    run(&mut s, "account.davSet", json!({"id": id, "calendarHomes": ["https://dav.example.org/cal/ada/"]}));
+    let account = s.mailbox.account(id).unwrap();
+    let download = DavDownload {
+        account: id,
+        email: "ada@example.org".into(),
+        server: account.dav.as_ref().unwrap().identity(&account.email),
+        generation: s.dav_generation.get(&id).copied().unwrap_or(0),
+        listing: Some(DavListing {
+            calendars: vec![DavCalendar { href: WORK.into(), name: "Work".into(), read_only: false, ..Default::default() }],
+            complete: true,
+            capped: false,
+        }),
+        collections: vec![DavRead { href: WORK.into(), state: DavReadState::Read, complete: true, ..Default::default() }],
+        ..Default::default()
+    };
+    run(&mut s, "sync.applyDav", json!({"result": download}));
+    (s, id)
+}
+
+/// What the account's calendar server is to be given, as the next read asks for it.
+fn going_up(s: &mut Session, account: Id) -> Vec<DavCreate> {
+    let ask = serde_json::from_value::<DavAsk>(run(s, "sync.davRequest", json!({"account": account}))["ask"].clone()).unwrap();
+    ask.creates
+}
+
+/// A calendar server doesn't take an invitation onto the calendar by itself: answering one is what
+/// makes the meeting there, and the answer goes up with it (#209 D6).
+#[test]
+fn an_invitation_on_a_calendar_server_makes_the_meeting_on_it() {
+    let (mut s, account) = dav_session();
+    let request = mail(&mut s, account, "bo@example.org", "REQUEST", "uid-dav", "bo@example.org");
+    // Not on the calendar here, and nothing to wait for: the bar offers the answers.
+    let info = run(&mut s, "calendar.invitation", json!({"message": request}));
+    assert_eq!(
+        (info["blocked"].as_str(), info["answerable"].as_bool(), info["served"].as_bool(), info["onServer"].as_bool()),
+        (None, Some(true), Some(true), Some(false))
+    );
+    let said = run(&mut s, "calendar.respond", json!({"message": request, "response": "accept", "send": true}));
+    let made = said["event"].as_u64().unwrap();
+    let event = s.mailbox.event(made).unwrap();
+    let calendar = s.mailbox.calendars.iter().find(|c| c.origin.account == account).unwrap().id;
+    assert_eq!(
+        (event.title.as_str(), event.calendar, event.origin.account, event.origin.guest, event.origin.id.as_str()),
+        ("Design review", calendar, account, true, "")
+    );
+    assert_eq!((event.show_as, event.start.date.day), (ShowAs::Busy, 15));
+    assert_eq!(event.attendees.iter().find(|who| who.address.email == "ada@example.org").map(|who| who.response), Some(Response::Accepted));
+    // It waits to go up, with the owner's answer in it.
+    let up = going_up(&mut s, account);
+    assert_eq!(up.len(), 1, "the meeting the owner accepted");
+    assert!(up[0].collection == WORK && up[0].body.contains("PARTSTAT=ACCEPTED"), "{}", up[0].body);
+    // Answered: the bar says so, and a second answer changes the same meeting, not a new one.
+    assert_eq!(run(&mut s, "calendar.invitation", json!({"message": request}))["answered"]["response"].as_str(), Some("accepted"));
+    let again = run(&mut s, "calendar.respond", json!({"message": request, "response": "tentative"}));
+    assert_eq!(again["event"], said["event"]);
+    assert_eq!(s.mailbox.events.values().filter(|e| e.uid == "uid-dav").count(), 1);
+    assert_eq!(going_up(&mut s, account).len(), 1, "still one meeting on its way");
+    // Declining takes it out of the calendar again.
+    run(&mut s, "calendar.respond", json!({"message": request, "response": "decline"}));
+    assert!(s.mailbox.event(made).is_none());
+}
+
+/// The meeting the owner made room for by answering is the organizer's: their word can call it off.
+#[test]
+fn a_meeting_made_by_an_answer_is_called_off_by_its_organizer() {
+    let (mut s, account) = dav_session();
+    let request = mail(&mut s, account, "bo@example.org", "REQUEST", "uid-dav", "bo@example.org");
+    let made = run(&mut s, "calendar.respond", json!({"message": request, "response": "accept"}))["event"].as_u64().unwrap();
+    let cancel = mail(&mut s, account, "bo@example.org", "CANCEL", "uid-dav", "bo@example.org");
+    assert!(run(&mut s, "calendar.invitation", json!({"message": cancel}))["removable"].as_bool().unwrap());
+    run(&mut s, "calendar.removeCancelled", json!({"message": cancel}));
+    assert!(s.mailbox.event(made).is_none());
+    // One from somebody else doesn't.
+    let made = run(&mut s, "calendar.respond", json!({"message": request, "response": "accept"}))["event"].as_u64().unwrap();
+    let forged = mail(&mut s, account, "mallory@example.org", "CANCEL", "uid-dav", "mallory@example.org");
+    assert!(!run(&mut s, "calendar.invitation", json!({"message": forged}))["removable"].as_bool().unwrap());
+    assert!(s.mailbox.event(made).is_some());
+}
+
+/// A calendar server whose calendars can't be written to has nowhere to put the meeting: the
+/// answer still waits for the server, as it did before.
+#[test]
+fn an_invitation_waits_when_the_calendar_server_wont_take_new_events() {
+    let (mut s, account) = dav_session();
+    s.mailbox.account_mut(account).unwrap().dav.as_mut().unwrap().collections[0].read_only = true;
+    let request = mail(&mut s, account, "bo@example.org", "REQUEST", "uid-ro", "bo@example.org");
+    let info = run(&mut s, "calendar.invitation", json!({"message": request}));
+    assert_eq!((info["blocked"].as_str(), info["answerable"].as_bool()), (Some("calendar"), Some(false)));
+    let why = s.run("calendar.respond", &json!({"message": request, "response": "accept"})).unwrap_err().to_string();
+    assert!(why.contains("isn't on the account's calendar here yet"), "{why}");
+    assert!(!s.mailbox.events.values().any(|e| e.uid == "uid-ro"));
+    assert!(going_up(&mut s, account).is_empty());
 }

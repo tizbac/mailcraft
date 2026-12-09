@@ -338,6 +338,46 @@ fn changes_made_here_and_on_the_server_meet() {
     }
 }
 
+#[test]
+fn a_folder_made_here_is_made_on_the_server_before_its_first_message() {
+    let mut r = Rig::new(true, true);
+    r.settled();
+    let inbox = r.folder(FolderKind::Inbox);
+    // Beside the Inbox, at the account's top level; inside a folder the server has; and inside
+    // one made in the same run, which is made first.
+    let receipts = r.run("folder.new", json!({"name": "Receipts", "parent": null, "account": r.account}))["id"].as_u64().unwrap();
+    let apollo = r.run("folder.new", json!({"name": "Apollo", "parent": inbox}))["id"].as_u64().unwrap();
+    let deep = r.run("folder.new", json!({"name": "2026", "parent": receipts}))["id"].as_u64().unwrap();
+    let remote = |s: &Session, id: Id| s.mailbox.folder(id).map_or(String::new(), |f| f.remote.clone());
+    assert_eq!(
+        (remote(&r.s, receipts), remote(&r.s, apollo), remote(&r.s, deep)),
+        (String::new(), String::new(), String::new()),
+        "the server hasn't heard of them yet"
+    );
+    let applied = r.sync();
+    assert_eq!(applied["pushed"].as_u64(), Some(3), "the three mailboxes were made: {applied}");
+    assert_eq!(
+        (remote(&r.s, receipts), remote(&r.s, apollo), remote(&r.s, deep)),
+        ("Receipts".into(), "INBOX/Apollo".into(), "Receipts/2026".into())
+    );
+    assert_eq!(r.imap.world().subscribed, ["Receipts", "INBOX/Apollo", "Receipts/2026"]);
+    for raw in ["Receipts", "INBOX/Apollo", "Receipts/2026"] {
+        assert_eq!(r.server(raw), Vec::<(u32, String)>::new(), "{raw} is empty, and it is there");
+    }
+    // The next run reads them like any other folder: they have a UIDVALIDITY of their own.
+    r.sync();
+    assert!(r.s.mailbox.folder(receipts).unwrap().uid_validity != 0, "the server's own folder now");
+    // Mail moved into one goes to its mailbox, and stays.
+    let three = r.titled("Three");
+    r.run("mail.move", json!({"id": three, "folder": receipts}));
+    for _ in 0..2 {
+        r.sync();
+    }
+    assert_eq!(r.server("Receipts").len(), 1);
+    assert_eq!((r.s.mailbox.count(receipts), r.waiting()), (1, 0));
+    assert_eq!(r.s.mailbox.folder(deep).unwrap().parent, Some(receipts), "the tree the owner made is kept");
+}
+
 // ---- the answer taken in piece by piece ----
 
 /// More mail than one piece holds, waiting in the server's Inbox.

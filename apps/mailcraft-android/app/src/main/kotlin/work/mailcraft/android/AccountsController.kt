@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: MailCraft contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
+@file:Suppress("LargeClass", "MaxLineLength")
+
 package work.mailcraft.android
 
 import kotlinx.coroutines.CoroutineScope
@@ -7,6 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.mailcraft_mobile.CoreException
+import uniffi.mailcraft_mobile.DavAccountSettings
+import uniffi.mailcraft_mobile.ExchangeAccountSettings
+import uniffi.mailcraft_mobile.ImapAccountSettings
+import uniffi.mailcraft_mobile.MailServer
 
 /**
  * What happens on the account screens: Add Account, the permission questions, Remove account. It
@@ -40,6 +47,22 @@ internal class AccountsController(
         onCancelSignIn = ::cancelSignIn,
         onCopyMessage = ::copyMessage,
         onLeaveAdd = ::leaveAdd,
+        onChooseImap = ::chooseImap,
+        onImapField = ::imapField,
+        onImapIncomingTls = ::imapIncomingTls,
+        onImapOutgoingTls = ::imapOutgoingTls,
+        onAddImap = ::saveImap,
+        onChooseExchange = ::chooseExchange,
+        onExchangeField = ::exchangeField,
+        onAddExchange = ::saveExchange,
+        onChooseLinchange = ::chooseLinchange,
+        onLinchangeField = ::linchangeField,
+        onAddLinchange = ::saveLinchange,
+        onCancelLinchange = api::cancelLinchange,
+        onChooseDav = ::chooseDav,
+        onDavField = ::davField,
+        onAddDav = ::saveDav,
+        onEditAccount = ::editAccount,
         onSignInAgain = ::signInAgain,
         onAsk = { account, permission -> askFor(account.id, permission) },
         onAllow = ::allow,
@@ -95,8 +118,445 @@ internal class AccountsController(
         if (add is AddAccountState.Form) state.copy(add = add.copy(keep = change(add.keep))) else state
     }
 
+    /** The form for a mail server that signs in with a password, its servers guessed from the address. */
+    private fun chooseImap() = ui.update { state ->
+        val email = (state.add as? AddAccountState.Form)?.email.orEmpty()
+        val domain = email.substringAfter('@', "").trim()
+        val prefix = if (domain.isEmpty()) "" else "."
+        state.copy(
+            add = AddAccountState.Imap(
+                email = email,
+                incomingHost = if (domain.isEmpty()) "" else "imap$prefix$domain",
+                outgoingHost = if (domain.isEmpty()) "" else "smtp$prefix$domain",
+            ),
+        )
+    }
+
+    /** One field of the mail-server form, typed: held within what a server name or a password may be. */
+    private fun imapField(field: ImapField, typed: String) = ui.update { state ->
+        val add = state.add as? AddAccountState.Imap ?: return@update state
+        val room = when (field) {
+            ImapField.Password -> MAX_PASSWORD
+            ImapField.IncomingPort, ImapField.OutgoingPort -> MAX_PORT_DIGITS
+            ImapField.Email -> MAX_EMAIL
+            else -> MAX_HOST
+        }
+        val value = typed.take(room)
+        state.copy(
+            add = when (field) {
+                ImapField.Email -> add.copy(email = value, notice = null)
+                ImapField.DisplayName -> add.copy(displayName = value, notice = null)
+                ImapField.Username -> add.copy(username = value, notice = null)
+                ImapField.Password -> add.copy(password = value, notice = null)
+                ImapField.IncomingHost -> add.copy(incomingHost = value, notice = null)
+                ImapField.IncomingPort -> add.copy(incomingPort = value, notice = null)
+                ImapField.OutgoingHost -> add.copy(outgoingHost = value, notice = null)
+                ImapField.OutgoingPort -> add.copy(outgoingPort = value, notice = null)
+            },
+        )
+    }
+
+    /** Whether the incoming server is encrypted from the first byte; its usual port follows. */
+    private fun imapIncomingTls(on: Boolean) = ui.update { state ->
+        val add = state.add as? AddAccountState.Imap ?: return@update state
+        val port = if (add.incomingPort == (if (on) "143" else "993")) (if (on) "993" else "143") else add.incomingPort
+        state.copy(add = add.copy(incomingTls = on, incomingPort = port, notice = null))
+    }
+
+    /** Whether the outgoing server is encrypted from the first byte; its usual port follows. */
+    private fun imapOutgoingTls(on: Boolean) = ui.update { state ->
+        val add = state.add as? AddAccountState.Imap ?: return@update state
+        val port = if (add.outgoingPort == (if (on) "587" else "465")) (if (on) "465" else "587") else add.outgoingPort
+        state.copy(add = add.copy(outgoingTls = on, outgoingPort = port, notice = null))
+    }
+
+    /** Adds the account the mail-server form describes; a password never leaves the core after this. */
+    /** Add an IMAP account, or change one the form opened for: its servers are tried first. */
+    private fun saveImap() {
+        val add = ui.value.add as? AddAccountState.Imap ?: return
+        if (add.working) return
+        val ready = imapReady(add) ?: return
+        ui.update { state ->
+            (state.add as? AddAccountState.Imap)?.let {
+                state.copy(add = it.copy(working = true, notice = null))
+            } ?: state
+        }
+        scope.launch {
+            val settings = imapSettings(ready.add, ready.incoming, ready.outgoing)
+            val editing = add.editing
+            // A new account's servers and password are tried before it is added, as the desktop
+            // checks them; an edit is tried when a password is given (an empty one keeps the old).
+            if (editing == null || add.password.isNotEmpty()) {
+                try {
+                    api.checkImap(settings)
+                } catch (e: CoreException) {
+                    failedImap(e.what())
+                    return@launch
+                }
+            }
+            val id = try {
+                if (editing == null) {
+                    api.addImap(settings)
+                } else {
+                    api.editImap(editing, settings)
+                    editing
+                }
+            } catch (e: CoreException) {
+                failedImap(e.what())
+                return@launch
+            }
+            changed()
+            ui.update { it.copy(add = AddAccountState.Done(id)) }
+            // The first (or next) Send/Receive goes through the app's account path, as a sign-in's does.
+            scope.launch { signedIn(id, KeepChoice(), editing == null) }
+        }
+    }
+
+    /** The form for an account the owner has, filled with what the core says it has. */
+    private fun editAccount(account: AccountItem) {
+        scope.launch {
+            val settings = try {
+                api.settings(account.id)
+            } catch (_: CoreException) {
+                return@launch
+            }
+            ui.update { state ->
+                state.copy(
+                    add = when (account.kind) {
+                        "imap" -> AddAccountState.Imap(
+                            email = settings.email,
+                            displayName = settings.displayName,
+                            username = settings.username,
+                            incomingHost = settings.incoming?.host.orEmpty(),
+                            incomingPort = settings.incoming?.port?.toString() ?: "993",
+                            incomingTls = settings.incoming?.security != "starttls",
+                            outgoingHost = settings.outgoing?.host.orEmpty(),
+                            outgoingPort = settings.outgoing?.port?.toString() ?: "587",
+                            outgoingTls = settings.outgoing?.security != "starttls",
+                            editing = account.id,
+                        )
+                        "exchange" -> AddAccountState.Exchange(
+                            email = settings.email,
+                            displayName = settings.displayName,
+                            username = settings.username,
+                            url = settings.url,
+                            editing = account.id,
+                        )
+                        "dav" -> AddAccountState.Dav(
+                            email = settings.email,
+                            displayName = settings.displayName,
+                            username = settings.username,
+                            calendarHome = settings.calendarHomes.firstOrNull().orEmpty(),
+                            contactHome = settings.contactHomes.firstOrNull().orEmpty(),
+                            otherCalendarHomes = settings.calendarHomes.drop(1),
+                            otherContactHomes = settings.contactHomes.drop(1),
+                            editing = account.id,
+                        )
+                        else -> return@update state
+                    },
+                )
+            }
+        }
+    }
+
+    private data class ImapReady(val add: AddAccountState.Imap, val incoming: UShort, val outgoing: UShort)
+
+    /** The form's fields as a whole, or null with what it still lacks said on it. */
+    private fun imapReady(add: AddAccountState.Imap): ImapReady? {
+        val incoming = add.incomingPort.toUShortOrNull()
+        val outgoing = add.outgoingPort.toUShortOrNull()
+        val problem = imapProblem(add, incoming, outgoing)
+        if (problem != null) refuseImap(problem)
+        return if (problem == null && incoming != null && outgoing != null) ImapReady(add, incoming, outgoing) else null
+    }
+
+    /** What the form still lacks, or null when it can be sent; the ports are checked apart. */
+    private fun imapProblem(add: AddAccountState.Imap, incoming: UShort?, outgoing: UShort?): String? = when {
+        add.email.trim().isEmpty() -> "Type the account's address."
+        add.password.isEmpty() && add.editing == null -> "Type the account's password."
+        add.incomingHost.isBlank() -> "Type the incoming server's address."
+        add.outgoingHost.isBlank() -> "Type the outgoing server's address."
+        incoming == null || incoming == 0u.toUShort() -> "Type the incoming server's port."
+        outgoing == null || outgoing == 0u.toUShort() -> "Type the outgoing server's port."
+        else -> null
+    }
+
+    private fun imapSettings(add: AddAccountState.Imap, incoming: UShort, outgoing: UShort) = ImapAccountSettings(
+        email = add.email.trim(),
+        displayName = add.displayName.trim(),
+        username = add.username.trim(),
+        password = add.password,
+        incoming = MailServer(add.incomingHost.trim(), incoming, if (add.incomingTls) "tls" else "starttls"),
+        outgoing = MailServer(add.outgoingHost.trim(), outgoing, if (add.outgoingTls) "tls" else "starttls"),
+    )
+
+    private fun refuseImap(problem: String) = ui.update { state ->
+        (state.add as? AddAccountState.Imap)?.let {
+            state.copy(add = it.copy(notice = Notice.Failed(problem)))
+        } ?: state
+    }
+
+    private fun failedImap(reason: String) = ui.update { state ->
+        (state.add as? AddAccountState.Imap)?.let {
+            state.copy(add = it.copy(working = false, notice = Notice.Failed(reason)))
+        } ?: state
+    }
+
+    /** The form for an Exchange server account, its server guessed from the address. */
+    private fun chooseExchange() = ui.update { state ->
+        val email = (state.add as? AddAccountState.Form)?.email.orEmpty()
+        val domain = email.substringAfter('@', "").trim()
+        state.copy(
+            add = AddAccountState.Exchange(
+                email = email,
+                url = if (domain.isEmpty()) "" else "https://$domain/EWS/Exchange.asmx",
+            ),
+        )
+    }
+
+    private fun exchangeField(field: ExchangeField, typed: String) = ui.update { state ->
+        val add = state.add as? AddAccountState.Exchange ?: return@update state
+        val room = when (field) {
+            ExchangeField.Password -> MAX_PASSWORD
+            ExchangeField.Email -> MAX_EMAIL
+            ExchangeField.Url -> MAX_URL
+            else -> MAX_HOST
+        }
+        val value = typed.take(room)
+        state.copy(
+            add = when (field) {
+                ExchangeField.Email -> add.copy(email = value, notice = null)
+                ExchangeField.DisplayName -> add.copy(displayName = value, notice = null)
+                ExchangeField.Username -> add.copy(username = value, notice = null)
+                ExchangeField.Password -> add.copy(password = value, notice = null)
+                ExchangeField.Url -> add.copy(url = value, notice = null)
+            },
+        )
+    }
+
+    /** Add an Exchange server account, or change one the form opened for. */
+    private fun saveExchange() {
+        val add = ui.value.add as? AddAccountState.Exchange ?: return
+        if (add.working) return
+        val problem = exchangeProblem(add)
+        if (problem != null) {
+            refuseExchange(problem)
+            return
+        }
+        ui.update { state ->
+            (state.add as? AddAccountState.Exchange)?.let {
+                state.copy(add = it.copy(working = true, notice = null))
+            } ?: state
+        }
+        scope.launch {
+            val editing = add.editing
+            val id = try {
+                if (editing == null) {
+                    api.addExchange(exchangeSettings(add))
+                } else {
+                    api.editExchange(editing, exchangeSettings(add))
+                    editing
+                }
+            } catch (e: CoreException) {
+                failedExchange(e.what())
+                return@launch
+            }
+            changed()
+            ui.update { it.copy(add = AddAccountState.Done(id)) }
+            scope.launch { signedIn(id, KeepChoice(), editing == null) }
+        }
+    }
+
+    /** What the Exchange form still lacks, or null when it can be sent. */
+    private fun exchangeProblem(add: AddAccountState.Exchange): String? = when {
+        add.email.trim().isEmpty() -> "Type the account's address."
+        add.password.isEmpty() && add.editing == null -> "Type the account's password."
+        add.url.trim().isEmpty() -> "Type the server's Exchange Web Services address."
+        !add.url.trim().startsWith("https://") && !add.url.trim().startsWith("http://127.0.0.1:") ->
+            "The server's address is an https:// address."
+        else -> null
+    }
+
+    private fun exchangeSettings(add: AddAccountState.Exchange) = ExchangeAccountSettings(
+        email = add.email.trim(),
+        displayName = add.displayName.trim(),
+        username = add.username.trim(),
+        password = add.password,
+        url = add.url.trim(),
+    )
+
+    private fun refuseExchange(problem: String) = ui.update { state ->
+        (state.add as? AddAccountState.Exchange)?.let {
+            state.copy(add = it.copy(notice = Notice.Failed(problem)))
+        } ?: state
+    }
+
+    private fun failedExchange(reason: String) = ui.update { state ->
+        (state.add as? AddAccountState.Exchange)?.let {
+            state.copy(add = it.copy(working = false, notice = Notice.Failed(reason)))
+        } ?: state
+    }
+
+    /** The form for a Linchange account, its server guessed from the address's domain. */
+    private fun chooseLinchange() = ui.update { state ->
+        val email = (state.add as? AddAccountState.Form)?.email.orEmpty()
+        state.copy(add = AddAccountState.Linchange(email = email, server = linchangeServerFor(email)))
+    }
+
+    /** The Linchange server a domain usually has: `mail.<domain>`, unless that is the domain. */
+    private fun linchangeServerFor(email: String): String {
+        val domain = email.substringAfter('@', "").trim()
+        return if (domain.isEmpty() || domain.startsWith("mail.")) domain else "mail.$domain"
+    }
+
+    private fun linchangeField(field: LinchangeField, typed: String) = ui.update { state ->
+        val add = state.add as? AddAccountState.Linchange ?: return@update state
+        val room = if (field == LinchangeField.Email) MAX_EMAIL else MAX_HOST
+        val value = typed.take(room)
+        state.copy(
+            add = when (field) {
+                LinchangeField.Email -> {
+                    // (The server follows the address until the owner types one of their own.)
+                    val follows = add.server.isBlank() || add.server == linchangeServerFor(add.email) || add.server == add.email.substringAfter('@', "").trim()
+                    add.copy(email = value, server = if (follows) linchangeServerFor(value) else add.server, notice = null)
+                }
+                LinchangeField.DisplayName -> add.copy(displayName = value, notice = null)
+                LinchangeField.Server -> add.copy(server = value, notice = null)
+            },
+        )
+    }
+
+    /** Asks Linchange's page for an application password, then adds the account with it. */
+    @Suppress("CyclomaticComplexMethod")
+    private fun saveLinchange() {
+        val add = ui.value.add as? AddAccountState.Linchange ?: return
+        if (add.working) return
+        val email = add.email.trim()
+        val server = add.server.trim()
+        val problem = when {
+            email.isEmpty() -> "Type the account's address."
+            else -> null
+        }
+        if (problem != null) {
+            ui.update { state ->
+                (state.add as? AddAccountState.Linchange)?.let { state.copy(add = it.copy(notice = Notice.Failed(problem))) } ?: state
+            }
+            return
+        }
+        ui.update { state ->
+            (state.add as? AddAccountState.Linchange)?.let { state.copy(add = it.copy(working = true, notice = null)) } ?: state
+        }
+        scope.launch {
+            val result = api.addLinchange(
+                email = email,
+                displayName = add.displayName.trim(),
+                server = server,
+                description = texts.t("MailCraft on this phone"),
+            )
+            when (result) {
+                is LinchangeResult.SignedIn -> {
+                    changed()
+                    ui.update { it.copy(add = AddAccountState.Done(result.account)) }
+                    scope.launch { signedIn(result.account, KeepChoice(), true) }
+                }
+                LinchangeResult.Cancelled -> failedLinchange(texts.t("The Linchange approval was called off."))
+                LinchangeResult.TimedOut -> failedLinchange(texts.t("The Linchange approval wasn't finished in time. You can try again."))
+                LinchangeResult.NoBrowser -> failedLinchange(texts.t("MailCraft couldn't open a browser for Linchange's page."))
+                is LinchangeResult.Failed -> failedLinchange(result.reason.ifBlank { texts.t("The Linchange approval didn't finish. You can try again.") })
+            }
+        }
+    }
+
+    private fun failedLinchange(reason: String) = ui.update { state ->
+        (state.add as? AddAccountState.Linchange)?.let {
+            state.copy(add = it.copy(working = false, notice = Notice.Failed(reason)))
+        } ?: state
+    }
+
+    /** The form for calendars and address books alone: nothing is guessed, since nothing detects it. */
+    private fun chooseDav() = ui.update { state ->
+        val email = (state.add as? AddAccountState.Form)?.email.orEmpty()
+        state.copy(add = AddAccountState.Dav(email = email))
+    }
+
+    private fun davField(field: DavField, typed: String) = ui.update { state ->
+        val add = state.add as? AddAccountState.Dav ?: return@update state
+        val room = when (field) {
+            DavField.Email -> MAX_EMAIL
+            DavField.Password -> MAX_PASSWORD
+            DavField.CalendarHome, DavField.ContactHome -> MAX_URL
+            else -> MAX_HOST
+        }
+        val value = typed.take(room)
+        state.copy(
+            add = when (field) {
+                DavField.Email -> add.copy(email = value, notice = null)
+                DavField.DisplayName -> add.copy(displayName = value, notice = null)
+                DavField.Username -> add.copy(username = value, notice = null)
+                DavField.Password -> add.copy(password = value, notice = null)
+                DavField.CalendarHome -> add.copy(calendarHome = value, notice = null)
+                DavField.ContactHome -> add.copy(contactHome = value, notice = null)
+            },
+        )
+    }
+
+    /** What the CalDAV and CardDAV form still lacks, or null when it can be sent. */
+    private fun davProblem(add: AddAccountState.Dav): String? = when {
+        add.email.trim().isEmpty() -> "Type the account's name or address."
+        add.calendarHome.trim().isEmpty() && add.contactHome.trim().isEmpty() -> "Type a calendar or contacts address."
+        add.password.isEmpty() && add.editing == null -> "Type the account's password."
+        !add.calendarHome.trim().isEmpty() && !add.calendarHome.trim().startsWith("https://") -> "The calendar address is an https:// address."
+        !add.contactHome.trim().isEmpty() && !add.contactHome.trim().startsWith("https://") -> "The contacts address is an https:// address."
+        else -> null
+    }
+
+    private fun davSettings(add: AddAccountState.Dav) = DavAccountSettings(
+        email = add.email.trim(),
+        displayName = add.displayName.trim(),
+        username = add.username.trim(),
+        password = add.password,
+        calendarHomes = listOfNotNull(add.calendarHome.trim().takeIf { it.isNotEmpty() }) + add.otherCalendarHomes,
+        contactHomes = listOfNotNull(add.contactHome.trim().takeIf { it.isNotEmpty() }) + add.otherContactHomes,
+    )
+
+    /** Add a CalDAV and CardDAV account, or change one the form opened for. */
+    private fun saveDav() {
+        val add = ui.value.add as? AddAccountState.Dav ?: return
+        if (add.working) return
+        val problem = davProblem(add)
+        if (problem != null) {
+            failedDav(problem)
+            return
+        }
+        ui.update { state ->
+            (state.add as? AddAccountState.Dav)?.let { state.copy(add = it.copy(working = true, notice = null)) } ?: state
+        }
+        scope.launch {
+            val editing = add.editing
+            val id = try {
+                if (editing == null) api.addDav(davSettings(add)) else editing.also { api.editDav(it, davSettings(add)) }
+            } catch (e: CoreException) {
+                failedDav(e.what())
+                return@launch
+            }
+            changed()
+            ui.update { it.copy(add = AddAccountState.Done(id)) }
+            scope.launch { signedIn(id, KeepChoice(), editing == null) }
+        }
+    }
+
+    private fun failedDav(reason: String) = ui.update { state ->
+        (state.add as? AddAccountState.Dav)?.let {
+            state.copy(add = it.copy(working = false, notice = Notice.Failed(reason)))
+        } ?: state
+    }
+
     private fun keepOf(add: AddAccountState): KeepChoice = when (add) {
         is AddAccountState.Form -> add.keep
+        is AddAccountState.Imap -> KeepChoice()
+        is AddAccountState.Exchange -> KeepChoice()
+        is AddAccountState.Linchange -> KeepChoice()
+        is AddAccountState.Dav -> KeepChoice()
         is AddAccountState.Approval -> add.keep
         is AddAccountState.Waiting -> add.keep
         is AddAccountState.Done -> KeepChoice()
@@ -104,6 +564,10 @@ internal class AccountsController(
 
     private fun emailOf(add: AddAccountState): String? = when (add) {
         is AddAccountState.Form -> add.email
+        is AddAccountState.Imap -> add.email
+        is AddAccountState.Exchange -> add.email
+        is AddAccountState.Linchange -> add.email
+        is AddAccountState.Dav -> add.email
         is AddAccountState.Approval -> add.email
         is AddAccountState.Waiting, is AddAccountState.Done -> null
     }
@@ -135,7 +599,9 @@ internal class AccountsController(
     }
 
     /** Opens Microsoft's page and waits for the owner. Only from the form or the approval help. */
+    @Suppress("CyclomaticComplexMethod")
     fun signIn() {
+        if (ui.value.add is AddAccountState.Exchange || ui.value.add is AddAccountState.Linchange || ui.value.add is AddAccountState.Dav) return
         val email = emailOf(ui.value.add) ?: return
         val keep = keepOf(ui.value.add)
         val operation = ++signInOperation
@@ -188,6 +654,7 @@ internal class AccountsController(
     private fun leaveAdd() {
         queued = 0L
         signInOperation++
+        if (ui.value.add is AddAccountState.Linchange) api.cancelLinchange()
         ui.update { it.copy(add = AddAccountState.Form()) }
     }
 
@@ -265,7 +732,7 @@ internal class AccountsController(
 
     /** Asks the core where each permission of each account stands (the Accounts page is on screen). */
     private fun refreshStatuses(shown: List<AccountItem>) {
-        shown.forEach { account ->
+        shown.filter { it.kind == "microsoft" }.forEach { account ->
             PermissionKind.entries.forEach { kind ->
                 val key = StatusKey(account.id, kind)
                 // (Not known yet, or couldn't be told the last time.)
@@ -295,5 +762,20 @@ internal class AccountsController(
 
     private companion object {
         const val MAX_EMAIL = 254
+
+        /** The longest a server's name, a user name or a display name may be. */
+        const val MAX_HOST = 255
+
+        /** The most a password may be (the platform's store takes a bounded secret). */
+        const val MAX_PASSWORD = 1_024
+
+        /** The most digits a port may be typed in (65535 is five). */
+        const val MAX_PORT_DIGITS = 5
+
+        /** The longest a server's Exchange Web Services address may be. */
+        const val MAX_URL = 2_048
     }
 }
+
+/** What a core error says, in the owner's words (uniffi's `message` puts the field's name first). */
+internal fun CoreException.what(): String = (this as? CoreException.Failed)?.reason.orEmpty()

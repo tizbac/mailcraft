@@ -35,6 +35,8 @@ mod cert;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dav;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dav_contacts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod dav_find;
 #[cfg(not(target_arch = "wasm32"))]
 mod discover;
@@ -62,6 +64,8 @@ mod imap_fetch;
 mod kept;
 #[cfg(not(target_arch = "wasm32"))]
 mod kinds;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod linchange;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod oauth;
 #[cfg(not(target_arch = "wasm32"))]
@@ -135,6 +139,7 @@ mod native {
         autodiscover_targets_at, lookup_autodiscover, lookup_autodiscover_at, lookup_dav, lookup_dav_at,
     };
     pub use crate::imap_fetch::{fetch_imap, fetch_imap_in};
+    pub use crate::linchange::{AppTokenGrant, finish as finish_linchange_app_token, start as start_linchange_app_token};
     pub use crate::pinned::pin_check_under_way;
     pub use crate::send::send;
     pub use crate::sync::{sync, sync_with, sync_with_password_retry, token_may_go_to};

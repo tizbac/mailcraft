@@ -90,7 +90,25 @@ fn rename_folder_without_a_name_asks_for_the_folder_s_new_name() {
     // New Folder still asks for a folder in the one in view.
     a.dialog = None;
     assert_eq!(a.run("folder.new", json!({})).unwrap()["pending"], "folder");
-    assert!(matches!(a.dialog, Some(Dialog::Folder { mode: FolderMode::New { parent: Some(p) }, .. }) if p == reports));
+    assert!(matches!(a.dialog, Some(Dialog::Folder { mode: FolderMode::New { parent: Some(p), .. }, .. }) if p == reports));
+}
+
+#[test]
+fn a_folder_at_an_account_s_top_level_is_asked_for_the_account() {
+    use crate::dialogs::{Dialog, FolderMode};
+    let mut a = app();
+    let account = a.session.mailbox.accounts[0].id;
+    // The folder pane's account heading asks for one beside the Inbox, not inside it.
+    match Dialog::open("folder", &a, &json!({"mode": "new", "parent": null, "account": account})) {
+        Some(Dialog::Folder { mode: FolderMode::New { parent, account: named }, .. }) => {
+            assert_eq!((parent, named), (None, Some(account)), "the top level of the account named");
+        }
+        other => panic!("the account heading opened a dialog that is not the folder one: {:?}", other.map(|d| d.name())),
+    }
+    // And the engine makes it there: a sibling of the Inbox, not a child of it.
+    let id = a.session.run("folder.new", &json!({"name": "Stationery", "parent": null, "account": account})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(a.session.mailbox.folder(id).unwrap().parent, None, "at the account's top level");
+    assert_eq!(a.session.mailbox.folder(id).unwrap().account, account);
 }
 
 #[test]
@@ -2265,6 +2283,21 @@ fn a_search_is_said_over_the_list_and_ended_by_its_cross_or_esc() {
     }
     h.run_steps(2);
     assert!(h.state().session.view.search.is_empty());
+}
+
+/// The import limits are the owner's to set, and File › Options says what raising them costs in
+/// memory.
+#[test]
+fn options_has_the_import_limits_and_says_what_they_cost() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut harness = window(app());
+    harness.state_mut().execute("ui.dismissReminder", json!({"all": true})).unwrap();
+    harness.state_mut().execute("ui.backstage", json!({"value": true, "page": "options"})).unwrap();
+    harness.run_steps(3);
+    // (The four controls' labels are painted along their rows, as the options page's are; the
+    // section and the sentence below them are text the accessibility tree carries.)
+    assert!(harness.query_by_label_contains("Importing mail").is_some(), "no section");
+    assert!(harness.query_by_label_contains("reads a mail file whole into memory").is_some(), "no memory disclaimer");
 }
 
 /// #122: signatures have one place in File, their own page; File › Options no longer has a

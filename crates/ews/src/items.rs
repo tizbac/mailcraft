@@ -23,8 +23,6 @@ use crate::xml::{MAX_MIME_TEXT, Node};
 
 /// Most changes one page asks for (the schema's own limit is 512).
 pub const MAX_CHANGES: u32 = 512;
-/// The most changes one page holds that are taken in: what the model takes in of a page.
-const MAX_PAGE: usize = mailcraft_model::sync::MAX_EWS_PAGE_MESSAGES;
 /// Longest subject, `Message-ID`, preview and name kept, in characters; the most people a
 /// message names in one list.
 const MAX_SUBJECT: usize = 998;
@@ -164,18 +162,25 @@ impl SyncFolderItems {
     /// The server's answer. A state the server no longer knows is [`Error::Server`] of
     /// `InvalidSyncState`.
     ///
-    /// **A page is whole or it is an error.** The answer's new state says "everything up to here
-    /// has been taken in", so a change that was left out would be lost for good. Every change is
-    /// taken in, however many the server gave (the size of the answer and its nodes are held
-    /// already, as the answer is parsed, and a server that ignores `MaxChangesReturned` has said its
-    /// state covers them all); one that can't be taken in makes the page [`Error::Unreadable`], with
-    /// nothing of it handed on and no state taken from it, so the folder stays where it was and is
-    /// read again next time. Only a change with no usable id (a `Delete`, a `ReadFlagChange`, an
-    /// item) or no item (a `Create` or an `Update` with nothing in it) can't be taken in: whatever
-    /// else an item lacks (its read state, importance, categories, preview, times) is read as
-    /// nothing said, as a message without it. A `ReadFlagChange` that doesn't say which state it
-    /// is carries nothing to lose, and is passed over. A kind of change this program doesn't know
-    /// is passed over too (E7).
+    /// **A page is never refused for being too big, and nothing the server sent is dropped.** A
+    /// server that ignores `MaxChangesReturned` sends more than was asked; every change is applied
+    /// all the same, however many there are (the answer itself is already held to the request's
+    /// size, so the count is finite). Refusing or cutting such a page would either leave the
+    /// folder stuck at it for ever, since the state it gives never advances, or lose changes the
+    /// state says were taken in. A change that has no usable id (a `Delete`, a `ReadFlagChange`, an
+    /// item) or no item (a `Create` or an `Update` with nothing in it) still makes the page
+    /// [`Error::Unreadable`], so nothing is applied from a page whose state would hide a broken
+    /// change. Whatever else an item lacks (its read state, importance, categories, preview, times)
+    /// is read as nothing said, as a message without it. A `ReadFlagChange` that doesn't say which
+    /// state it is carries nothing to lose, and is passed over. A kind of change this program
+    /// doesn't know is passed over too (E7).
+    ///
+    /// **A page of read states longer than one page takes in is still a page**, and the newest of
+    /// its states are the ones kept: a server working through a long list of them hands over the
+    /// ones it already sent at the front of every new page (Grommunio does this, #252), so those
+    /// are the repeats the folder has, and the tail is what is new. Refusing such a page would
+    /// leave the folder stuck at it, read again with the same state and refused again for as long
+    /// as the list is long.
     pub fn answer(&self, reply: &Reply) -> Result<ItemsPage, Error> {
         let messages = reply.messages("SyncFolderItems")?;
         let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
@@ -184,20 +189,27 @@ impl SyncFolderItems {
         let last = node.child_in(MESSAGES, "IncludesLastItemInRange").is_none_or(|n| n.text.trim() != "false");
         let mut page = ItemsPage { state, last, ..ItemsPage::default() };
         let Some(changes) = node.child_in(MESSAGES, "Changes") else { return Ok(page) };
-        // (What the model takes in of one page: more than that is a page that can't be taken in.)
-        if changes.children.len() > MAX_PAGE {
-            return Err(Error::Unreadable);
-        }
+        // (What the model takes in of one page, counted by kind: an item is a message with its text,
+        // a read-state change is an id and a flag. A server that is working through a long list of
+        // read states gives more of those than were asked for; they are still taken in, since the
+        // state it hands back says everything up to here has been given.)
         for change in changes.children.iter().filter(|c| *c.namespace == *TYPES) {
             let id = || change.child_in(TYPES, "ItemId").and_then(|id| id.attribute("Id")).filter(|id| valid_id(id));
             match change.name.as_str() {
                 "Create" | "Update" => {
-                    let item = change.children.iter().find(|c| *c.namespace == *TYPES).and_then(read_item);
-                    page.messages.push(item.ok_or(Error::Unreadable)?);
+                    let item = change.children.iter().find(|c| *c.namespace == *TYPES);
+                    // (The subject, when the answer has one, is what the owner can find it by: an
+                    // item with no usable id is named by it in Send/Receive Progress, never in the
+                    // log.)
+                    let subject = item.map(|i| line(i.child_in(TYPES, "Subject").map_or("", |n| n.text.as_str()), MAX_SUBJECT)).unwrap_or_default();
+                    let read = item.and_then(read_item);
+                    page.messages.push(read.ok_or_else(|| unreadable(&change.name, "an item with no usable id", &subject))?);
                 }
-                "Delete" => page.removed.push(id().ok_or(Error::Unreadable)?.to_owned()),
+                "Delete" => {
+                    page.removed.push(id().ok_or_else(|| unreadable("Delete", "no usable item id", ""))?.to_owned());
+                }
                 "ReadFlagChange" => {
-                    let id = id().ok_or(Error::Unreadable)?;
+                    let id = id().ok_or_else(|| unreadable("ReadFlagChange", "no usable item id", ""))?;
                     match change.child_in(TYPES, "IsRead").map(|n| n.text.trim().eq_ignore_ascii_case("true")) {
                         Some(read) => page.read.push(ReadState { id: id.to_owned(), read }),
                         None => page.read_unsaid = page.read_unsaid.saturating_add(1),
@@ -208,6 +220,14 @@ impl SyncFolderItems {
         }
         Ok(page)
     }
+}
+
+/// What a page's change that can't be taken in is: the kind of change, why (for the log) and the
+/// subject its item had, if any (for the owner's window only; the log takes neither an id nor the
+/// subject). The folder it is in stays where it was and is read again next time.
+fn unreadable(kind: &str, why: &str, subject: &str) -> Error {
+    log::warn!("ews mail: a change of kind {kind} can't be taken in ({why}); its folder stays where it was and is read again next time");
+    Error::Unreadable(crate::error::Unreadable { kind: kind.to_owned(), subject: subject.to_owned() })
 }
 
 /// `text` on one line, `most` characters at the most.
@@ -625,16 +645,27 @@ impl GetItemMime {
     /// can be read (over [`MAX_MIME_TEXT`] of base64) is [`Error::TooLarge`].
     pub fn answer(&self, reply: &Reply) -> Result<Vec<u8>, Error> {
         let messages = reply.messages("GetItem")?;
-        let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
+        let message = match messages.as_slice() {
+            [message] => message,
+            [] => return Err(Error::UnexpectedWhat("it answers for no message".to_string())),
+            _ => return Err(Error::UnexpectedWhat("it answers for more than one message".to_string())),
+        };
         let node = message.ok()?;
-        let items = node.child_in(MESSAGES, "Items").ok_or(Error::Unexpected)?;
-        let item = items.children.iter().find(|c| *c.namespace == *TYPES).ok_or(Error::Unexpected)?;
-        let content = item.child_in(TYPES, "MimeContent").ok_or(Error::Unexpected)?;
+        let items = node.child_in(MESSAGES, "Items").ok_or_else(|| Error::UnexpectedWhat("its answer has no Items".to_string()))?;
+        let item =
+            items.children.iter().find(|c| *c.namespace == *TYPES).ok_or_else(|| Error::UnexpectedWhat("its Items hold no message".to_string()))?;
+        // (In the types' namespace as the schema has it; a server that writes it elsewhere is
+        // read by its name, as `MessageXml` is.)
+        let content = item
+            .child_in(TYPES, "MimeContent")
+            .or_else(|| item.child("MimeContent"))
+            .ok_or_else(|| Error::UnexpectedWhat("the message has no MimeContent".to_string()))?;
         if content.text.is_empty() {
             // (Either nothing, or more than the reader keeps.)
             return Err(Error::TooLarge);
         }
-        let bytes = b64::decode(&content.text, MAX_MIME_TEXT).ok_or(Error::Unexpected)?;
-        if bytes.is_empty() { Err(Error::Unexpected) } else { Ok(bytes) }
+        let bytes =
+            b64::decode(&content.text, MAX_MIME_TEXT).ok_or_else(|| Error::UnexpectedWhat("the message's MimeContent is not base64".to_string()))?;
+        if bytes.is_empty() { Err(Error::UnexpectedWhat("the message's MimeContent is empty".to_string())) } else { Ok(bytes) }
     }
 }

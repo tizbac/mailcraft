@@ -910,6 +910,7 @@ const WRITTEN_PARAMS: &[&str] = &[
     "query",
     "text",
     "html",
+    "spreadsheet",
     "body",
     "subject",
     "title",
@@ -953,6 +954,7 @@ const WRITTEN_PARAMS: &[&str] = &[
     "lastModified",
     "contactHomes",
     "calendarHomes",
+    "key",
     // What an answer says back, written in the same doc as the params.
     "messages",
     "reasons",

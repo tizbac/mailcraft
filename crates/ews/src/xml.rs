@@ -30,8 +30,14 @@ use quick_xml::events::{BytesRef, BytesStart, Event};
 
 /// Deepest the elements may nest.
 pub const MAX_DEPTH: usize = 40;
-/// Most elements in one answer.
-pub const MAX_NODES: usize = 100_000;
+/// A hard guard on the elements in one answer, for a broken host or a document that is no EWS
+/// answer at all: not a page size. A page of a folder's changes is items, a few elements each; a
+/// server working through a long list of read states (Grommunio sends the ones it already sent
+/// along with every new page, #252) puts three elements for each of them, and a real answer with
+/// 49,952 of them (8.8 MB) is 149,856 elements — over what this once allowed, which made a whole
+/// folder unreadable. The answer is already held to the request's size and the tree to [`budget`],
+/// so this is far above anything a 16 MiB answer can carry and is never reached by a working server.
+pub const MAX_NODES: usize = 1_000_000;
 /// Longest name of an element or an attribute that is kept (a longer one is no name anybody
 /// asks for), most attributes read of one element, and the longest value of one.
 const MAX_NAME: usize = 64;
@@ -42,8 +48,10 @@ const MAX_TAG_ATTRIBUTES: usize = 64;
 /// Longest text kept of one element (bytes): an id, a name, a property in base64.
 pub const MAX_TEXT: usize = 8_192;
 /// Longest text kept of a `MimeContent` (bytes): a whole message in base64, which the answer to
-/// `GetItem` carries in one element. (Charged at its real size, like any text.)
-pub const MAX_MIME_TEXT: usize = 16 * 1024 * 1024;
+/// `GetItem` carries in one element. Enough for a message at the ceiling every account has
+/// ([`mailcraft_model::MAX_WHOLE_MESSAGE], 200 MB), which base64 makes about a third bigger.
+/// (Charged at its real size, like any text.)
+pub const MAX_MIME_TEXT: usize = 272 * 1024 * 1024;
 /// Longest text kept of an item's `Body` or `TextBody` (bytes): the notes of an appointment, which
 /// the mailbox keeps up to 100,000 characters of. A longer one is empty and [`Node::text_cut`].
 pub const MAX_BODY_TEXT: usize = 512 * 1024;
@@ -66,11 +74,13 @@ pub const MAX_DICTIONARY_TEXT: usize = 96 * 1024;
 /// allocator's share of the block that holds it in its parent's `children`. (The vectors of a
 /// node are shrunk to fit when it is closed, so that a vector's spare room is no further cost.)
 const NODE_COST: usize = std::mem::size_of::<Node>() + 48;
-/// What the whole tree may cost, whatever the body weighs (bytes).
-const MAX_BUDGET: usize = 64 * 1024 * 1024;
+/// What the whole tree may cost, whatever the body weighs (bytes). A message fetched whole is one
+/// element holding its base64 ([`MAX_MIME_TEXT]), which is charged at its real size, so this has to
+/// be roomier than the answers to the other requests.
+const MAX_BUDGET: usize = 512 * 1024 * 1024;
 
 /// What a tree of a document of `body_len` bytes may cost: sixteen times the document and a
-/// little more, never above 64 MiB. Every element costs a fixed amount and what it holds; a
+/// little more, never above 512 MiB. Every element costs a fixed amount and what it holds; a
 /// namespace costs once however many elements it is declared on.
 pub fn budget(body_len: usize) -> usize {
     body_len.saturating_mul(16).saturating_add(256 * 1024).min(MAX_BUDGET)

@@ -33,13 +33,18 @@ pub enum ResponseClass {
 }
 
 impl ResponseClass {
-    /// The class a document names; none for a word the schema does not have.
+    /// The class a document names; none for a word the schema does not have. (Read without regard
+    /// to case or space: a server that writes `success` has said the same.)
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Success" => Some(Self::Success),
-            "Warning" => Some(Self::Warning),
-            "Error" => Some(Self::Error),
-            _ => None,
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("Success") {
+            Some(Self::Success)
+        } else if name.eq_ignore_ascii_case("Warning") {
+            Some(Self::Warning)
+        } else if name.eq_ignore_ascii_case("Error") {
+            Some(Self::Error)
+        } else {
+            None
         }
     }
 }
@@ -168,6 +173,17 @@ impl PolicyReason {
     }
 }
 
+/// A change in a page that can't be taken in: the kind of change the answer named, and the subject
+/// of its item when the answer had one — for the owner to find the message. The log never takes
+/// the subject (and no id is kept at all).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The kind of change the answer named (`Create`, `Update`, `Delete`, `ReadFlagChange`).
+    pub kind: String,
+    /// The subject of its item, when the answer had one; empty when it had none.
+    pub subject: String,
+}
+
 /// Why an operation did not succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -194,9 +210,12 @@ pub enum Error {
     /// The answer is a document but not the answer to this request (wrong namespace, a missing
     /// element, fewer answers than questions, a value that is not one).
     Unexpected,
+    /// [`Error::Unexpected`] with a word about what the answer lacked (an operation, an element),
+    /// for the owner and the saved answer. Never anything the server wrote.
+    UnexpectedWhat(String),
     /// A change in the answer can't be taken in (it has no usable id, or no item): the page holding
     /// it is no page, since its state would say the change was taken in.
-    Unreadable,
+    Unreadable(Unreadable),
     /// The answer was longer than the limit.
     TooLarge,
     /// An HTTP status the service does not use.
@@ -216,7 +235,8 @@ impl fmt::Display for Error {
             Self::Server(code) => write!(f, "the server answered with {code}"),
             Self::Malformed => f.write_str("the server's answer could not be read"),
             Self::Unexpected => f.write_str("the server's answer is not the answer to the request"),
-            Self::Unreadable => f.write_str("a change in the server's answer could not be taken in"),
+            Self::UnexpectedWhat(what) => write!(f, "the server's answer is not the answer to the request: {what}"),
+            Self::Unreadable(_) => f.write_str("a change in the server's answer could not be taken in"),
             Self::TooLarge => f.write_str("the server's answer is larger than any this program reads"),
             Self::Status(code) => write!(f, "the server answered with HTTP status {code}"),
         }

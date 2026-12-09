@@ -45,6 +45,8 @@ mod images_tests;
 mod invitation;
 #[cfg(test)]
 mod picture_rgba_tests;
+#[cfg(test)]
+mod print_tests;
 // Readable from `crate::fonts`' tests, which lay a message out to see what it is drawn in.
 mod copy_html;
 #[cfg(test)]
@@ -70,6 +72,8 @@ mod svg_tests;
 mod svg_wide_stroke_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unfetched_tests;
 pub(crate) mod unsubscribe;
 mod view;
 mod warnings;
@@ -338,22 +342,67 @@ fn keyed_scroll(app: &mut MailApp, ui: &mut Ui, place: Place) {
 }
 
 /// What the reading pane says of a message of which only the headers and a preview are here.
-pub(crate) fn unfetched_said(app: &MailApp, m: &Message) -> &'static str {
+pub(crate) fn unfetched_said(app: &MailApp, m: &Message) -> String {
     if app.fetching.fetching(m.id) {
-        tl!("Downloading the whole message…")
-    } else if app.jmap_refused.contains(&m.account) {
-        // Its server turned the account's sign-in down: nothing downloads until it is given again.
-        tl!("The server turned down the sign-in for this account. Use Send/Receive to sign in again.")
-    } else if app.session.driver.fetch.offline && !app.session.mailbox.within_window(m, app.session.now()) {
-        // Older than its mail to keep offline (#143): only its headers and preview are kept here.
-        tl!("Not connected: the rest of this message is on the server")
-    } else if app.session.driver.fetch.offline {
-        tl!("This message isn't on this computer yet. It will download when you're online.")
-    } else if app.opened_after_batch(m.id) {
-        tl!("This message downloads once the messages being downloaded now are here.")
-    } else {
-        tl!("Only the beginning of this message is here. The rest downloads with the next Send/Receive.")
+        return tl!("Downloading the whole message…").to_string();
     }
+    if app.jmap_refused.contains(&m.account) {
+        // Its server turned the account's sign-in down: nothing downloads until it is given again.
+        return tl!("The server turned down the sign-in for this account. Use Send/Receive to sign in again.").to_string();
+    }
+    if app.session.driver.fetch.offline && !app.session.mailbox.within_window(m, app.session.now()) {
+        // Older than its mail to keep offline (#143): only its headers and preview are kept here.
+        return tl!("Not connected: the rest of this message is on the server").to_string();
+    }
+    if app.session.driver.fetch.offline {
+        return tl!("This message isn't on this computer yet. It will download when you're online.").to_string();
+    }
+    if let Some((size, limit)) = bigger_than_the_account_takes(app, m) {
+        // Its server has more of it than this account downloads in full (#300): the owner's setting
+        // is the thing to change, or the message to read on the server.
+        if limit == mailcraft_model::MAX_WHOLE_MESSAGE {
+            // The account asks for everything, and this is past the end any account has.
+            return crate::i18n::fmt(
+                tl!("This message is {size} on the server, more than MailCraft downloads whole ({limit}). Open it to read it on the server."),
+                &[("size", &megabytes(size)), ("limit", &megabytes(limit))],
+            );
+        }
+        return crate::i18n::fmt(
+            tl!(
+                "This message is {size} on the server, more than this account downloads in full ({limit}). Change that in Account Settings › Download messages in full, or read it on the server."
+            ),
+            &[("size", &megabytes(size)), ("limit", &megabytes(limit))],
+        );
+    }
+    if let Some(why) = app.session.fetch_failure(m) {
+        // What the server said or which way its answer failed, in safe words: the answer itself
+        // is in sync-errors/ when it couldn't be used.
+        return crate::i18n::fmt(tl!("This message couldn't be downloaded: {why}. Open it to try again, or use Send/Receive."), &[("why", why)]);
+    }
+    if app.session.unfetchable(m) {
+        // Its fetch failed this session and the background passes it over: opening it asks again.
+        return tl!("This message couldn't be downloaded. Open it to try again, or use Send/Receive.").to_string();
+    }
+    if app.opened_after_batch(m.id) {
+        tl!("This message downloads once the messages being downloaded now are here.").to_string()
+    } else {
+        tl!("Only the beginning of this message is here. The rest downloads with the next Send/Receive.").to_string()
+    }
+}
+
+/// The size `m` has on its server and the largest its account downloads whole, when the message is
+/// bigger than that (R3.2, #300). An account set to "Everything" has the ceiling every account has.
+/// Nothing when the server said no size.
+fn bigger_than_the_account_takes(app: &MailApp, m: &Message) -> Option<(u64, u64)> {
+    let size = m.server.as_ref().map(|s| s.size).filter(|size| *size > 0)?;
+    let limit = app.session.mailbox.owner_of(m.account).or(app.session.mailbox.account(m.account)).map(|a| a.download_in_full.whole_limit())?;
+    (size > limit).then_some((size, limit))
+}
+
+/// A size in megabytes, for a line the owner reads.
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb >= 10.0 { format!("{:.0} MB", mb) } else { format!("{:.1} MB", mb) }
 }
 
 /// Whether `m`'s subject, sender or what is shown of its body holds U+FFFD, the mark a reader
@@ -521,12 +570,15 @@ pub fn blocks_of(m: &Message) -> Vec<Block> {
 }
 
 /// The actions on a message that is being read, as the pane's header and a message window's
-/// toolbar offer them: icon, label, command. The window adds its own to these.
-pub(crate) const ACTIONS: [(&str, &str, &str); 4] = [
+/// toolbar offer them: icon, label, command. The window adds its own to these. Print is among
+/// them: the ribbon has it under Forward, the row's menu under Print…, and Ctrl+P runs it, but a
+/// message in front of the owner is what they mean to print.
+pub(crate) const ACTIONS: [(&str, &str, &str); 5] = [
     ("reply", "Reply", "mail.reply"),
     ("replyAll", "Reply All", "mail.replyAll"),
     ("forward", "Forward", "mail.forward"),
     ("delete", "Delete", "mail.delete"),
+    ("print", "Print", "file.print"),
 ];
 
 /// Whether the date goes on a line of its own: the pane is too narrow to give the sender a
@@ -571,8 +623,11 @@ fn header(app: &mut MailApp, ui: &mut Ui, m: &Arc<Message>, place: Place, pictur
                     let button = crate::widgets::icon_text_button(ui, icon, label, true);
                     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                     let button = if key.is_empty() { button } else { button.on_hover_text(format!("{label} ({key})")) };
+                    // Where it is, so the control channel and a test can reach it by its command;
+                    // Print takes the message whose header this is, not whatever the list has selected.
+                    app.hit.add("paneAction", crate::ribbon::hit_id(id), button.rect);
                     if button.clicked() {
-                        let _ = app.run(id, json!({}));
+                        let _ = app.run(id, if id == "file.print" { json!({"id": m.id}) } else { json!({}) });
                     }
                 }
             };
@@ -901,7 +956,10 @@ fn file_item(
     // (Files of an opened Encrypted message are in memory only: nothing opens or saves them yet.)
     let opened = app.session.is_decrypted_view(m);
     let filed = m.id != 0 && !opened;
-    let resp = ui.interact(main_rect, ui.make_persistent_id(("attachment", m.id, index)), Sense::click());
+    // A filed attachment can be dragged out (its chip carries its file); one not yet in a
+    // folder has nothing to write.
+    let main_sense = if filed { Sense::click_and_drag() } else { Sense::click() };
+    let resp = ui.interact(main_rect, ui.make_persistent_id(("attachment", m.id, index)), main_sense);
     let drop_sense = if filed { Sense::click() } else { Sense::hover() };
     let drop = ui.interact(drop_rect, ui.make_persistent_id(("attachmentMenu", m.id, index)), drop_sense);
     app.hit.add("attachment", attachment_key(m.id, index), main_rect);
@@ -948,6 +1006,11 @@ fn file_item(
         return;
     }
     let hint = tl!("Click to select {name}; double-click to open it");
+    // Dragging the chip carries the file itself: let go over a file manager, it is written
+    // there (like a message dragged out of the list).
+    if resp.drag_started() {
+        resp.dnd_set_drag_payload(crate::mail_view::AttachmentDrag { id: m.id, index });
+    }
     let resp = resp.on_hover_text(crate::i18n::fmt(hint, &[("name", shown)]));
     if resp.double_clicked() {
         crate::attachment_preview::cancel_click(app);

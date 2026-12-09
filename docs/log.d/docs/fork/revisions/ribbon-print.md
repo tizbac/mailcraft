@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | The printing row says the fork keeps the classic ribbon's Print in the Respond group on top of upstream's `file.print`, and the checklist names it in `crates/ui-egui/src/ribbon.rs` |

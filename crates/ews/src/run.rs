@@ -36,15 +36,20 @@
 //! page that came with neither a To nor a Cc are asked with `GetItem` as above, so that Sent
 //! Items says who each message went to.
 //!
-//! **The lines of trouble** name no folder, no address and nothing a server said.
+//! **The lines of trouble** name no folder, no address and nothing a server said: a folder that
+//! couldn't be read at all is named by its server id in [`EwsMailResult::unread`], with the
+//! server's response code or why it gave none, and the engine says it as the owner knows it.
+//! The log keeps the ordinal of the folder and that safe reason, never the folder's name
+//! or the server's words.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mailcraft_model::FolderKind;
 use mailcraft_model::sync::{
-    ArchiveSeen, EwsFetchRequest, EwsFolderDeltas, EwsMailRequest, EwsMailResult, EwsMessagePage, EwsScope, EwsSignature, FolderChange,
-    GraphFetchResult, GraphFetched, GraphFolder, GraphMessage, GraphProgress, MAX_THREAD_ASKS, ThreadOf,
+    ArchiveSeen, BadAnswer, EwsFetchRequest, EwsFolderDeltas, EwsMailRequest, EwsMailResult, EwsMessagePage, EwsScope, EwsSignature, FetchFailure,
+    FolderChange, GraphFetchResult, GraphFetched, GraphFolder, GraphMessage, GraphProgress, MAX_THREAD_ASKS, ThreadOf, UnreadFolder, UnreadWhy,
+    UnreadableChange,
 };
 
 use crate::client::Client;
@@ -60,9 +65,11 @@ use crate::reply::Reply;
 use crate::soap::Element;
 use crate::userconfig::GetUserOptions;
 
-/// How many changes one page of a folder asks for: enough that a large folder is a few hundred
-/// requests, few enough that a page is quick to take in.
-pub const PAGE: u32 = 200;
+/// How many changes one page of a folder asks for: the most the schema allows, so a large folder is
+/// as few requests as it can be. A server that works through a long list of read states sends the
+/// ones it already sent along with each new page (#252), so the traffic of a folder grows with the
+/// square of its pages: asking for the biggest page cuts it to a quarter of what 200 would.
+pub const PAGE: u32 = 512;
 
 /// The smallest a folder's page shrinks to: the least `MaxChangesReturned` the schema takes.
 pub(crate) const MIN_PAGE: u32 = 1;
@@ -85,20 +92,53 @@ const MAX_IN_A_ROW: usize = 3;
 /// at a hundred to a request.
 const MAX_RECIPIENT_ASKS: usize = 20;
 
+/// Why the server's answer couldn't be used: a kind, never any text the server wrote
+/// (docs/mail-privacy-rules.md). It says enough to tell a malformed answer from an unexpected
+/// one, and from an HTTP status the service does not use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// Not a document that can be read: not XML, cut short, nested without end.
+    Malformed,
+    /// A document, but not the answer to this request (wrong namespace, a missing element,
+    /// fewer answers than questions, a value that is not one); the word, when one is known,
+    /// says what the answer lacked.
+    Unexpected(String),
+    /// An HTTP status the Exchange service does not use.
+    Status(u16),
+}
+
+impl Fault {
+    /// A few safe words for the log and the owner.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Self::Malformed => "the server's answer wasn't a document that could be read".to_owned(),
+            Self::Unexpected(what) if what.is_empty() => "the server's answer wasn't the answer to the request".to_owned(),
+            Self::Unexpected(what) => format!("the server's answer wasn't the answer to the request: {what}"),
+            Self::Status(code) => format!("the server answered with HTTP status {code}"),
+        }
+    }
+}
+
 /// Why a request didn't give an answer: the run has to stop, or the server answered with a code.
 pub(crate) enum Asked {
     Stop(Stop),
     Code(ResponseCode),
-    /// The answer wasn't one that could be read.
+    /// The server's answer couldn't be used, for the kind of reason in [`Fault`].
+    Unusable(Fault),
+    /// A change wasn't the kind this code expected (a fault here, not the server's).
     Bad,
+    /// The server's answer is larger than this program reads: one message more of than a request
+    /// may take. It is the message's own, not the run's: the rest of a batch goes on, and the
+    /// message waits for the owner to open it. An answer heavier than any this program reads is
+    /// also where a folder's pages are asked again with fewer changes at a time ([`MIN_PAGE`])
+    /// rather than failing the run (#1783).
+    TooLarge,
     /// A request that makes or sends something went out and its answer was lost (or was none the
     /// server's service would give): it may have happened, and it was not sent again.
     Lost,
     /// A page of a folder holds a change that can't be taken in: the folder stays where it was.
-    Unreadable,
-    /// An answer heavier than any this program reads. Where a folder's pages are asked, they are
-    /// asked again with fewer changes at a time ([`MIN_PAGE`]) rather than failing the run.
-    TooLarge,
+    /// What kind of change, and its item's subject when the answer named one.
+    Unreadable(crate::error::Unreadable),
 }
 
 /// What ends a run.
@@ -108,9 +148,43 @@ pub(crate) enum Stop {
     Auth,
     Busy(u32),
     Tls,
-    /// The server could not be reached at all.
-    Unreachable,
+    /// The server could not be reached at all: which one, and what the connection said about it.
+    Unreachable {
+        host: String,
+        why: String,
+    },
+    /// Nothing went out because the account's own settings name a server that is not one: the
+    /// address it tried, and what was wrong with it.
+    Config {
+        host: String,
+        why: String,
+    },
     Line(&'static str),
+}
+
+/// A line for a server that could not be reached: the address it is at, and what the connection
+/// said — the transport's own few words when it has them, else the kind of trouble. The address is
+/// one the owner gave in Account Settings, and the words are what the connection itself said:
+/// nothing of the owner's mail, and no credential (docs/mail-privacy-rules.md).
+pub(crate) fn unreachable_line(host: &str, why: &str) -> String {
+    match (host, why) {
+        ("", "") => "Couldn't reach the server".to_owned(),
+        ("", why) => format!("Couldn't reach the server ({why})"),
+        (host, "") => format!("Couldn't reach the server at {host}"),
+        (host, why) => format!("Couldn't reach the server at {host} ({why})"),
+    }
+}
+
+/// A line for a server the account's settings name wrongly: the address they give, and what is
+/// wrong with it. Like [`unreachable_line`], it holds nothing but the address the owner typed and
+/// the program's own words about it.
+pub(crate) fn config_line(host: &str, why: &str) -> String {
+    match (host, why) {
+        ("", "") => "The account's settings name no server that can be used".to_owned(),
+        ("", why) => format!("The account's settings name no server that can be used ({why})"),
+        (host, "") => format!("The account's settings name a server that can't be used: {host}"),
+        (host, why) => format!("The account's settings name a server that can't be used: {host} ({why})"),
+    }
 }
 
 /// How a run ended so far.
@@ -124,6 +198,13 @@ struct Outcome {
     incomplete: bool,
     /// The folders (their server ids) whose pages hold a change that can't be taken in.
     blocked: Vec<String>,
+    /// Those changes, each with its folder, kind and (when there was one) its item's subject.
+    unreadable: Vec<UnreadableChange>,
+    /// The folders (their server ids) that couldn't be read at all, with the server's code or why
+    /// it gave none.
+    unread: Vec<UnreadFolder>,
+    /// The last answer that couldn't be used, for the host to write where the owner can see it.
+    bad_answer: Option<Box<BadAnswer>>,
 }
 
 impl Outcome {
@@ -144,7 +225,8 @@ impl Outcome {
             Stop::Auth => self.auth_refused = true,
             Stop::Busy(seconds) => self.busy_for = Some(seconds),
             Stop::Tls => self.line("Couldn't set up a secure connection with the server"),
-            Stop::Unreachable => self.line("Couldn't reach the server"),
+            Stop::Unreachable { host, why } => self.line(&unreachable_line(&host, &why)),
+            Stop::Config { host, why } => self.line(&config_line(&host, &why)),
             Stop::Line(text) => self.line(text),
         }
     }
@@ -193,6 +275,11 @@ pub(crate) struct Run<'a, E: HttpExchange> {
     pub(crate) page: u32,
     /// The pages were shrunk this run: said once, with no folder named.
     pub(crate) page_said: bool,
+    /// No copy of what is sent is to be filed in Sent Items (`SendOnly`).
+    pub(crate) sent_no_copy: bool,
+    /// The answer that couldn't be used, when one couldn't (the client keeps its body): handed
+    /// to the result, and written by the host to the owner's data folder.
+    pub(crate) bad_answer: Option<BadAnswer>,
 }
 
 /// No host saying which folder is on screen: the request's word stands.
@@ -220,29 +307,58 @@ impl<'a, E: HttpExchange> Run<'a, E> {
             on_screen: &no_folder,
             page: PAGE,
             page_said: false,
+            sent_no_copy: false,
+            bad_answer: None,
         }
     }
 }
 
 impl<E: HttpExchange> Run<'_, E> {
+    /// A run's end for a transport that could not get an answer at all: the server's address, and
+    /// what the connection said about it — the transport's own words when it gave any, else the
+    /// kind of trouble ([`TransportError::words`](TransportError)).
+    fn unreachable(&self, error: TransportError) -> Stop {
+        Stop::Unreachable { host: self.client.host(), why: self.exchange.trouble().unwrap_or_else(|| error.words().to_owned()) }
+    }
+
+    /// A run's end for a transport that could not even make the server's address into a request:
+    /// the account's settings are the thing to check, not the network, and asking again changes
+    /// nothing.
+    fn misconfigured(&self, error: TransportError) -> Stop {
+        Stop::Config { host: self.client.host(), why: self.exchange.trouble().unwrap_or_else(|| error.words().to_owned()) }
+    }
+
     /// Sends `operation` and reads the answer with `read`, again after a busy server's wait.
     pub(crate) async fn ask<T>(&mut self, operation: &Element, read: &dyn Fn(&Reply) -> Result<T, Error>) -> Result<T, Asked> {
-        self.ask_with(operation, read, false).await
+        self.ask_with(operation, read, false, false).await
     }
 
     /// [`Run::ask`] for an operation that makes or sends something: never sent twice, and an answer
     /// that was lost, or that is none the service gives, is [`Asked::Lost`].
     pub(crate) async fn ask_once<T>(&mut self, operation: &Element, read: &dyn Fn(&Reply) -> Result<T, Error>) -> Result<T, Asked> {
-        self.ask_with(operation, read, true).await
+        self.ask_with(operation, read, true, false).await
     }
 
-    async fn ask_with<T>(&mut self, operation: &Element, read: &dyn Fn(&Reply) -> Result<T, Error>, once: bool) -> Result<T, Asked> {
+    /// [`Run::ask`] for a request that asks for one message whole: its answer is read as far as
+    /// [`HttpRequest::for_whole_message`] allows, so that a message bigger than an ordinary answer
+    /// still comes.
+    pub(crate) async fn ask_whole<T>(&mut self, operation: &Element, read: &dyn Fn(&Reply) -> Result<T, Error>) -> Result<T, Asked> {
+        self.ask_with(operation, read, false, true).await
+    }
+
+    async fn ask_with<T>(&mut self, operation: &Element, read: &dyn Fn(&Reply) -> Result<T, Error>, once: bool, whole: bool) -> Result<T, Asked> {
         let mut tries = 0u32;
         loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Asked::Stop(Stop::Cancelled));
             }
-            let called = if once { self.client.call_once(self.exchange, operation).await } else { self.client.call(self.exchange, operation).await };
+            // (The answer is this request's: an earlier one that couldn't be used is not it.)
+            let _ = self.client.take_bad_answer();
+            let called = match (once, whole) {
+                (true, _) => self.client.call_once(self.exchange, operation).await,
+                (_, true) => self.client.call_whole(self.exchange, operation).await,
+                _ => self.client.call(self.exchange, operation).await,
+            };
             let outcome = match called {
                 Ok(reply) => read(&reply),
                 Err(error) => Err(error),
@@ -274,24 +390,52 @@ impl<E: HttpExchange> Run<'_, E> {
                 Error::Endpoint(_) => return Err(Asked::Stop(Stop::Line("The server's address can't be used"))),
                 Error::Transport(TransportError::Aborted) => return Err(Asked::Stop(Stop::Cancelled)),
                 Error::Transport(TransportError::Tls) => return Err(Asked::Stop(Stop::Tls)),
-                Error::Transport(TransportError::Unreachable) => return Err(Asked::Stop(Stop::Unreachable)),
+                // The account's settings name a server that is not one: nothing went out, and the
+                // run stops with the address and what is wrong with it rather than a network trouble.
+                Error::Transport(error) if error == TransportError::Config => return Err(Asked::Stop(self.misconfigured(error))),
+                // Nothing went out at all, so the request may be made again: the run stops, and
+                // says which server and what the connection said about it.
+                Error::Transport(error) if error == TransportError::Unreachable => return Err(Asked::Stop(self.unreachable(error))),
                 // (An answer past the limit is that request's own trouble: the run goes on without
                 // it — a folder's page excepted (#1783): that is asked smaller, and asked again.
                 // A mutation's answer stays main's: lost, outcome unknown, never a plain failure.)
-                Error::Transport(TransportError::BodyTooLarge) if !once && operation.name() != SyncFolderItems::NAME => return Err(Asked::Bad),
+                Error::Transport(TransportError::BodyTooLarge) if whole => return Err(Asked::TooLarge),
                 Error::Transport(TransportError::BodyTooLarge) if !once && operation.name() == SyncFolderItems::NAME => return Err(Asked::TooLarge),
+                Error::Transport(TransportError::BodyTooLarge) if !once => return Err(Asked::Bad),
                 Error::Transport(_) if once => return Err(Asked::Lost),
-                Error::Transport(_) => return Err(Asked::Stop(Stop::Unreachable)),
+                Error::Transport(error) => return Err(Asked::Stop(self.unreachable(error))),
                 Error::Server(code) => return Err(Asked::Code(code)),
                 // (An answer that is none the service gives, to a request that may have been done.)
                 Error::Status(_) | Error::Malformed | Error::TooLarge | Error::Unexpected if once => return Err(Asked::Lost),
-                Error::Unreadable => return Err(Asked::Unreadable),
-                // (The browser reader's own too-heavy answer: the page is asked smaller, and
-                // any other read is told as main tells it (#1783).)
-                Error::TooLarge if operation.name() == SyncFolderItems::NAME => return Err(Asked::TooLarge),
-                _ => return Err(Asked::Bad),
+                Error::TooLarge => return Err(Asked::TooLarge),
+                Error::Unreadable(why) => return Err(Asked::Unreadable(why)),
+                // The answer came, but it is not one this program can use: say which way, so the
+                // owner can tell a broken document from one to the wrong request or a stray status.
+                Error::Malformed => return Err(Asked::Unusable(self.bad(operation, Fault::Malformed))),
+                Error::Unexpected => return Err(Asked::Unusable(self.bad(operation, Fault::Unexpected(String::new())))),
+                Error::UnexpectedWhat(what) => return Err(Asked::Unusable(self.bad(operation, Fault::Unexpected(what)))),
+                Error::Status(code) => return Err(Asked::Unusable(self.bad(operation, Fault::Status(code)))),
             }
         }
+    }
+
+    /// Keeps the answer the client could not use, naming the operation that asked, and gives the
+    /// fault back for [`Asked::Unusable`]. Never a log line: the body may hold mail.
+    fn bad(&mut self, operation: &Element, fault: Fault) -> Fault {
+        if let Some(mut answer) = self.client.take_bad_answer() {
+            // (The element may be namespace-qualified: keep the local name alone.)
+            let name = operation.name();
+            let local = name.rsplit(':').next().unwrap_or(name);
+            answer.operation = local.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+            answer.reason = fault.words();
+            self.bad_answer = Some(answer);
+        }
+        fault
+    }
+
+    /// Takes the answer that couldn't be used, if there is one, for the result it belongs to.
+    pub(crate) fn take_bad_answer(&mut self) -> Option<Box<BadAnswer>> {
+        self.bad_answer.take().map(Box::new)
     }
 }
 
@@ -645,13 +789,37 @@ pub(crate) async fn sync_store<E: HttpExchange>(
 /// The run `run` makes of `request`, to its last piece.
 async fn store_run<E: HttpExchange>(mut run: Run<'_, E>, request: &EwsMailRequest, emit: &mut dyn FnMut(EwsMailResult)) {
     let (client, exchange, cancel, store) = (run.client, run.exchange, run.cancel, run.store);
+    run.sent_no_copy = request.sent_no_copy;
     let mut out = Outcome::default();
     if let Err(stop) = run.all(request, &mut out, emit).await {
         match stop {
             Asked::Stop(why) => out.stop(why),
-            Asked::Code(_) | Asked::Bad | Asked::TooLarge | Asked::Lost | Asked::Unreadable => {
+            // The server's own short code, never its words.
+            Asked::Code(code) => {
+                out.incomplete = true;
+                out.line(&format!("The server refused the request ({code})"));
+            }
+            Asked::Unusable(fault) => {
+                out.incomplete = true;
+                out.bad_answer = run.take_bad_answer();
+                out.line(&format!("The server's answer couldn't be used: {}", fault.words()));
+            }
+            Asked::Lost => {
+                out.incomplete = true;
+                out.line("The server's answer was lost; a later Send/Receive asks again");
+            }
+            Asked::Unreadable(_) => {
+                out.incomplete = true;
+                out.line("A change in the server's answer couldn't be taken in");
+            }
+            // (A fault here, not the server's: never left without a word.)
+            Asked::Bad => {
                 out.incomplete = true;
                 out.line("The server's answer couldn't be used");
+            }
+            Asked::TooLarge => {
+                out.incomplete = true;
+                out.line("The server's answer was larger than MailCraft reads");
             }
         }
     }
@@ -718,6 +886,9 @@ async fn store_run<E: HttpExchange>(mut run: Run<'_, E>, request: &EwsMailReques
         stopped: out.stopped,
         auth_refused: out.auth_refused,
         blocked: out.blocked,
+        unreadable: out.unreadable,
+        unread: out.unread,
+        bad_answer: out.bad_answer,
         threads,
         signature,
         ..base(request)
@@ -885,15 +1056,55 @@ impl<E: HttpExchange> Run<'_, E> {
                 Err(Asked::Stop(stop)) => return Err(Asked::Stop(stop)),
                 // A folder that is blocked is not a server that is failing: the other folders go on,
                 // and it doesn't count towards the folders in a row (the engine says which it was).
-                Err(Asked::Unreadable) => {
+                Err(Asked::Unreadable(why)) => {
                     out.incomplete = true;
                     if out.blocked.len() < MAX_FOLDERS {
                         out.blocked.push(folder.clone());
+                        out.unreadable.push(UnreadableChange { folder: folder.clone(), kind: why.kind, subject: why.subject });
                     }
                 }
-                Err(_) => {
+                Err(asked) => {
                     out.incomplete = true;
-                    out.line("Some folders couldn't be read from the server");
+                    // The folder (its id) and a safe reason: its code when the server gave one,
+                    // else why it gave none. The log keeps the ordinal, never the folder's name or
+                    // the server's words.
+                    let (code, why) = match asked {
+                        Asked::Code(code) => {
+                            let named = match &code {
+                                ResponseCode::Other(name) if name.is_empty() => String::new(),
+                                _ => code.to_string(),
+                            };
+                            (named, UnreadWhy::Code)
+                        }
+                        Asked::Unusable(Fault::Malformed) => (String::new(), UnreadWhy::Malformed),
+                        Asked::Unusable(Fault::Unexpected(_)) => (String::new(), UnreadWhy::Unexpected),
+                        Asked::Unusable(Fault::Status(status)) => (String::new(), UnreadWhy::Status(status)),
+                        Asked::Lost => (String::new(), UnreadWhy::Lost),
+                        Asked::TooLarge => (String::new(), UnreadWhy::TooLarge),
+                        // (A fault here, not the server's: say the answer couldn't be used.)
+                        _ => (String::new(), UnreadWhy::Unexpected),
+                    };
+                    if !code.is_empty() {
+                        log::warn!("ews mail: folder {} of {} couldn't be read: the server said {}", number, folders, code);
+                    } else {
+                        log::warn!(
+                            "ews mail: folder {} of {} couldn't be read: {}",
+                            number,
+                            folders,
+                            match why {
+                                UnreadWhy::Malformed => "the server's answer wasn't a document that could be read".to_owned(),
+                                UnreadWhy::Unexpected => "the server's answer wasn't the answer to the request".to_owned(),
+                                UnreadWhy::Status(status) => format!("the server answered with HTTP status {status}"),
+                                UnreadWhy::Lost => "the server's answer was lost".to_owned(),
+                                UnreadWhy::TooLarge => "the server's answer was larger than MailCraft reads".to_owned(),
+                                UnreadWhy::Code => "the server's answer couldn't be used".to_owned(),
+                            }
+                        );
+                    }
+                    if out.unread.len() < MAX_FOLDERS {
+                        // (The answer stays with its folder: no copy of a body that may be large.)
+                        out.unread.push(UnreadFolder { folder: folder.clone(), code, why, answer: self.take_bad_answer() });
+                    }
                     failed_in_a_row = failed_in_a_row.saturating_add(1);
                     if failed_in_a_row >= MAX_IN_A_ROW {
                         return Ok(());
@@ -942,7 +1153,7 @@ impl<E: HttpExchange> Run<'_, E> {
                 // A page whose items came without their ids (Zimbra's EWS leaves `ItemId` out when
                 // anything else is asked for with it): the ids alone, then each item's list fields.
                 // Nothing of the page was taken in, so the same state is asked again.
-                Err(Asked::Unreadable) if self.shape != Shape::Ids => {
+                Err(Asked::Unreadable(_)) if self.shape != Shape::Ids => {
                     stepped_from = Some(self.shape);
                     self.shape = Shape::Ids;
                     log::info!("ews mail: a folder's changes came without their ids; asking for the ids, then each message");
@@ -950,11 +1161,11 @@ impl<E: HttpExchange> Run<'_, E> {
                 }
                 // The ids alone didn't make the page readable either (a page larger than is taken
                 // in, say): the other folders are read in the shape they were.
-                Err(Asked::Unreadable) if stepped_from.is_some() => {
+                Err(Asked::Unreadable(why)) if stepped_from.is_some() => {
                     if let Some(before) = stepped_from.take() {
                         self.shape = before;
                     }
-                    return Err(Asked::Unreadable);
+                    return Err(Asked::Unreadable(why));
                 }
                 Err(Asked::Code(ResponseCode::InvalidSyncState)) if !lost => {
                     (state, afresh, lost) = (String::new(), true, true);
@@ -1071,7 +1282,7 @@ impl<E: HttpExchange> Run<'_, E> {
         for message in messages.iter_mut() {
             let Some(whole) = found.get(&message.server.id).cloned() else {
                 log::info!("ews mail: the server didn't give what a list shows of a message; the folder is read again later");
-                return Err(Asked::Unreadable);
+                return Err(Asked::Unreadable(crate::error::Unreadable { kind: String::new(), subject: String::new() }));
             };
             *message = whole;
         }
@@ -1180,25 +1391,51 @@ pub(crate) async fn fetch_batch<E: HttpExchange>(
             break;
         }
         let op = GetItemMime::new(id);
-        match run.ask(&op.element(), &|reply| op.answer(reply)).await {
+        match run.ask_whole(&op.element(), &|reply| op.answer(reply)).await {
             Ok(mime) => {
                 held = held.saturating_add(mime.len());
                 out.fetched.push(GraphFetched { id: id.clone(), mime });
             }
             Err(Asked::Code(ResponseCode::ItemNotFound)) => out.missing.push(id.clone()),
-            Err(Asked::Code(_) | Asked::Bad | Asked::TooLarge | Asked::Lost | Asked::Unreadable) => out.failed.push(id.clone()),
+            // A message more of than this program reads: passed over, and the batch goes on. It is
+            // asked for again when the owner opens it.
+            Err(Asked::TooLarge) => {
+                log::info!("ews mail: a message is larger than MailCraft reads whole; it waits until it is opened");
+                out.failed.push(id.clone());
+                out.too_large.push(id.clone());
+                out.failures.push(FetchFailure { id: id.clone(), why: "it is larger than MailCraft reads whole".to_owned(), ..Default::default() });
+            }
+            // Why it couldn't be had, in safe words: the server's short code, or which way its
+            // answer failed. The answer itself goes with it when there is one.
+            Err(Asked::Code(code)) => {
+                out.failed.push(id.clone());
+                out.failures.push(FetchFailure { id: id.clone(), why: format!("the server said {code}"), ..Default::default() });
+            }
+            Err(Asked::Unusable(fault)) => {
+                out.failed.push(id.clone());
+                out.failures.push(FetchFailure { id: id.clone(), why: fault.words(), answer: run.take_bad_answer() });
+            }
+            Err(Asked::Lost) => {
+                out.failed.push(id.clone());
+                out.failures.push(FetchFailure { id: id.clone(), why: "the server's answer was lost".to_owned(), ..Default::default() });
+            }
+            Err(Asked::Bad | Asked::Unreadable(_)) => {
+                out.failed.push(id.clone());
+                out.failures.push(FetchFailure { id: id.clone(), why: "the server's answer couldn't be used".to_owned(), ..Default::default() });
+            }
             Err(Asked::Stop(stop)) => {
                 if let Stop::Busy(seconds) = stop {
                     out.busy_for = Some(seconds.max(1));
                 }
-                out.offline = matches!(stop, Stop::Unreachable);
+                out.offline = matches!(stop, Stop::Unreachable { .. });
                 let line = match stop {
                     Stop::Cancelled => None,
-                    Stop::Unreachable => Some("Couldn't reach the server"),
-                    Stop::Auth => Some("The server turned down the sign-in"),
-                    Stop::Busy(_) => Some("The server is busy"),
-                    Stop::Tls => Some("Couldn't set up a secure connection with the server"),
-                    Stop::Line(text) => Some(text),
+                    Stop::Unreachable { host, why } => Some(unreachable_line(&host, &why)),
+                    Stop::Config { host, why } => Some(config_line(&host, &why)),
+                    Stop::Auth => Some("The server turned down the sign-in".to_owned()),
+                    Stop::Busy(_) => Some("The server is busy".to_owned()),
+                    Stop::Tls => Some("Couldn't set up a secure connection with the server".to_owned()),
+                    Stop::Line(text) => Some(text.to_owned()),
                 };
                 if let Some(line) = line {
                     outcome.line(&format!("Couldn't download the messages from the server: {line}"));
@@ -1261,7 +1498,7 @@ impl<E: HttpExchange> Run<'_, E> {
             // (A fault that names the schema, the version or the request: this server has no archive.)
             Err(Asked::Code(code)) if says_no_archive(&code) => ArchiveProbe::Absent,
             Err(Asked::Code(_)) => ArchiveProbe::Unknown,
-            Err(Asked::Stop(_) | Asked::Bad | Asked::TooLarge | Asked::Lost | Asked::Unreadable) => ArchiveProbe::Unknown,
+            Err(Asked::Stop(_) | Asked::Bad | Asked::TooLarge | Asked::Lost | Asked::Unreadable(_) | Asked::Unusable(_)) => ArchiveProbe::Unknown,
         };
         log::info!("ews: online archive probe: {probe:?}");
         probe

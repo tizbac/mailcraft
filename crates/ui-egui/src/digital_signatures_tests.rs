@@ -16,7 +16,6 @@ use mailcraft_model::signing::SigningKey;
 use serde_json::json;
 
 use super::{SigningChoice, SigningHost};
-use crate::own_keys::KeyPlace;
 use crate::{MailApp, Services};
 
 const NOW: i64 = 1_794_441_600;
@@ -32,7 +31,7 @@ impl SigningHost for OneKey {
         let key = SigningKey::new(SignatureFormat::OpenPgp, &"9C".repeat(20), "owner@example.org");
         let _ = tx.send(Ok(key
             .into_iter()
-            .map(|key| SigningChoice { key, addresses: vec!["owner@example.org".into()], place: KeyPlace::Gnupg, expires: 0 })
+            .map(|key| SigningChoice { key, addresses: vec!["owner@example.org".into()], place: crate::own_keys::KeyPlace::Gnupg, expires: 0 })
             .collect()));
         rx
     }

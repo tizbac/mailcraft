@@ -230,7 +230,10 @@ fn the_checks_say_what_mains_say_of_an_ordinary_account() {
         // (A Microsoft account with a password is not one MailCraft adds: main's rules check asks
         // no sign-in of it.)
         let ordinary = a.kind != AccountKind::Microsoft || a.is_shared() || a.oauth.is_some();
-        assert_eq!(row.can_sync_tasks(), a.keeps_tasks(), "{}", a.email);
+        // (An Exchange server account's to-dos are kept through its own server, as its contacts and
+        // calendar are: this row's check is Microsoft's, so it says no of one of that kind while
+        // [`Account::keeps_tasks`] — which that server's run goes by — says yes.)
+        assert_eq!(row.can_sync_tasks(), a.keeps_tasks() && a.kind != AccountKind::Exchange, "{}", a.email);
         // (An Exchange server account's contacts are kept through its server once one that can be
         // used is set, as its calendar is: none of these has one.)
         let through_server = a.kind == AccountKind::Exchange && a.ews.is_none();

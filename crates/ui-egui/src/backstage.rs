@@ -158,6 +158,8 @@ pub(crate) fn account_detail(app: &MailApp, a: &mailcraft_model::Account) -> Str
         AccountKind::Exchange => ews_line(app, a),
         // A Zimbra account names its server, and says why it isn't kept in step.
         AccountKind::Zimbra => zimbra_line(app, a),
+        // Calendars and address books alone: no mail.
+        AccountKind::Dav => tl!("Calendars and address books only: no mail").to_string(),
         // Kept as its file has it: this version neither sends nor receives with it.
         AccountKind::Unknown => tl!("Added by a newer version of MailCraft: send and receive with it there").to_string(),
         AccountKind::Imap => {
@@ -485,6 +487,23 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     {
         let _ = app.run("ui.dialog", json!({"name": "gnomeAccounts"}));
     }
+    // Calendars and address books of a server of their own, with no mail (#209): a Nextcloud,
+    // Fastmail, iCloud or self-hosted server. (Calendar and contacts servers are always on, so
+    // the tile always has a window behind it, and a refusal is said rather than swallowed.)
+    if app.session.dav_enabled
+        && tile(
+            ui,
+            "calendar",
+            tl!("Add Calendars and Contacts Account"),
+            tl!(
+                "A Nextcloud, Fastmail, iCloud or other server's calendars and address books, kept both ways: no mail. Nothing is read until you save."
+            ),
+            t,
+        )
+        && let Err(why) = app.execute("ui.dialog", json!({"name": "davSettings", "add": true}))
+    {
+        app.status(why);
+    }
     crate::auto_replies::info_tiles(app, ui, t);
     // The calendar of an account that signs in with Microsoft is kept on its server: the owner
     // can see for himself that what is changed here arrives there.
@@ -657,6 +676,20 @@ fn subscribed_calendars(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     ) {
         let _ = app.run("ui.dialog", json!({"name": "subscribe"}));
     }
+    // Calendars and address books kept on the owner's own CalDAV/CardDAV server (#209): set up
+    // beside the account's mail, read and changed both ways where the server lets it. Each line
+    // says where the account's are, or opens the window to type them (or Find them).
+    if app.session.dav_enabled {
+        let accounts: Vec<mailcraft_model::Account> =
+            app.session.mailbox.accounts.iter().filter(|a| mailcraft_engine::cmd::dav_account::may_have(a)).cloned().collect();
+        if !accounts.is_empty() {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(tl!("Calendars and contacts from a server")).font(semibold(12.0)).color(t.text));
+            for a in &accounts {
+                crate::dav_settings::info_row(app, ui, t, a);
+            }
+        }
+    }
 }
 
 /// "Download messages in full" for a Microsoft account: everything, or up to a size (larger ones
@@ -693,7 +726,7 @@ fn download_in_full(app: &mut MailApp, ui: &mut Ui, a: &mailcraft_model::Account
 fn open(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, tl!("Open & Export"), t);
     section(ui, tl!("Bring in"), t);
-    if tile(ui, "import", tl!("Import"), tl!("Messages (.eml, .mbox), calendars (.ics) and contacts (.vcf)"), t) {
+    if tile(ui, "import", tl!("Import"), tl!("Messages (.eml, .msg, .mbox), calendars (.ics) and contacts (.vcf)"), t) {
         let _ = app.run("ui.import", json!({}));
     }
     if tile(ui, "import", tl!("Import a Folder of Mailboxes"), tl!("Every mbox file under a folder, keeping its subfolders, into one new folder"), t)
@@ -1061,6 +1094,12 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         "Use system setting follows Animation effects in Windows' settings. Where MailCraft can't read the system's setting yet, animations play until you choose Never play."
     );
     choice_row(app, ui, tl!("Animations"), hover, pick, |m| (m.label(), m.code()));
+    // The ribbon's layout, which the ribbon's own Layout menu offers too (#2447).
+    let pick = Choice { id: "opt_ribbon", hit: "optionRibbon", command: "ui.ribbonMode", all: &crate::ribbon::Mode::ALL, cur: app.ui.ribbon_mode };
+    let hover = tl!(
+        "How the commands along the top of the window are laid out: one row, three rows in named groups, or no ribbon at all and a bar of menus in its place — File, Edit, View, Insert, Format, Tools and Help."
+    );
+    choice_row(app, ui, tl!("Ribbon"), hover, pick, |m| (m.label(), m.code()));
     let mut strong = app.ui.high_contrast;
     if ui.checkbox(&mut strong, tl!("High contrast")).on_hover_text(tl!("Stronger text and edges, in the light or the dark theme.")).changed() {
         let _ = app.run("ui.highContrast", json!({"on": strong}));
@@ -1379,6 +1418,113 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     }
     crate::reading::invitation_options(app, ui);
     time_zones(app, ui, &prefs);
+    section(ui, tl!("Importing mail"), t);
+    // The limits on what File › Import takes, with what they cost in memory said plainly: a mail
+    // file is read whole, and a folder import keeps every message until it is done.
+    let mut max_file = prefs.import_max_file_mb;
+    row(ui, tl!("Largest file to import"), |ui| {
+        let edit = egui::DragValue::new(&mut max_file)
+            .range(mailcraft_engine::Prefs::IMPORT_FILE_MB_MIN..=mailcraft_engine::Prefs::IMPORT_FILE_MB_MAX)
+            .suffix(" MB")
+            .speed(4.0);
+        if crate::text_menu::field(ui.add(edit)).changed() {
+            set(app, json!({"importMaxFileMb": max_file}));
+        }
+    });
+    let mut max_messages = prefs.import_max_messages;
+    row(ui, tl!("Most messages from one file"), |ui| {
+        let edit = egui::DragValue::new(&mut max_messages)
+            .range(mailcraft_engine::Prefs::IMPORT_MESSAGES_MIN..=mailcraft_engine::Prefs::IMPORT_MESSAGES_MAX)
+            .speed(100.0);
+        if crate::text_menu::field(ui.add(edit)).changed() {
+            set(app, json!({"importMaxMessages": max_messages}));
+        }
+    });
+    let mut tree_mb = prefs.import_tree_max_mb;
+    row(ui, tl!("Largest folder import"), |ui| {
+        let edit = egui::DragValue::new(&mut tree_mb)
+            .range(mailcraft_engine::Prefs::IMPORT_TREE_MB_MIN..=mailcraft_engine::Prefs::IMPORT_TREE_MB_MAX)
+            .suffix(" MB")
+            .speed(16.0);
+        if crate::text_menu::field(ui.add(edit)).changed() {
+            set(app, json!({"importTreeMaxMb": tree_mb}));
+        }
+    });
+    let mut tree_messages = prefs.import_tree_max_messages;
+    row(ui, tl!("Most messages in a folder import"), |ui| {
+        let edit = egui::DragValue::new(&mut tree_messages)
+            .range(mailcraft_engine::Prefs::IMPORT_TREE_MESSAGES_MIN..=mailcraft_engine::Prefs::IMPORT_TREE_MESSAGES_MAX)
+            .speed(100.0);
+        if crate::text_menu::field(ui.add(edit)).changed() {
+            set(app, json!({"importTreeMaxMessages": tree_messages}));
+        }
+    });
+    row(ui, tl!("Save Message As"), |ui| {
+        let mut choice = prefs.save_message_format;
+        egui::ComboBox::from_id_salt("opt_save_message")
+            .selected_text(match choice {
+                mailcraft_engine::SaveMessageFormat::Eml => tl!("Internet message (.eml)"),
+                mailcraft_engine::SaveMessageFormat::Msg => tl!("Outlook message (.msg)"),
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice, mailcraft_engine::SaveMessageFormat::Eml, tl!("Internet message (.eml)"));
+                ui.selectable_value(&mut choice, mailcraft_engine::SaveMessageFormat::Msg, tl!("Outlook message (.msg)"));
+            });
+        if choice != prefs.save_message_format {
+            set(
+                app,
+                json!({"saveMessageFormat": match choice {
+                    mailcraft_engine::SaveMessageFormat::Eml => "eml",
+                    mailcraft_engine::SaveMessageFormat::Msg => "msg",
+                }}),
+            );
+        }
+    });
+    ui.label(
+        egui::RichText::new(tl!(
+            "MailCraft reads a mail file whole into memory before it adds anything, and a folder import holds every message it reads until it is done. A limit near this computer's free memory can make MailCraft slow or stop it responding, so raise these only when there is memory to spare."
+        ))
+        .color(t.text_dim),
+    );
+    let mut sent_copy = prefs.sent_copy;
+    let copy = ui
+        .checkbox(&mut sent_copy, tl!("Keep a copy of sent messages in Sent Items"))
+        .on_hover_text(tl!("A Microsoft Graph or JMAP account's server files its own copy; MailCraft can't turn that off yet."));
+    if copy.changed() {
+        set(app, json!({"sentCopy": sent_copy}));
+    }
+    let mut sent_unread = prefs.sent_unread;
+    if ui.checkbox(&mut sent_unread, tl!("Keep the copy of a sent message unread in Sent Items")).changed() {
+        set(app, json!({"sentUnread": sent_unread}));
+    }
+    // The folder that keeps the copy of what is sent, by the address it is sent from (#sentFolders):
+    // an Exchange server account can use one of its own folders, a shared mailbox's Sent Items say.
+    section(ui, tl!("Sent Items"), t);
+    ui.label(tl!(
+        "Choose the folder that keeps the copy of what is sent from each address. An Exchange server account can use one of its own folders, such as a shared mailbox's Sent Items. Other accounts file it in their server's Sent Items."
+    ));
+    let addresses: Vec<(String, u64)> =
+        app.session.mailbox.accounts.iter().filter(|a| !a.email.trim().is_empty()).map(|a| (a.email.trim().to_lowercase(), a.id)).collect();
+    let folders: Vec<(u64, u64, String)> = app.session.mailbox.folders.iter().map(|f| (f.account, f.id, f.name.chars().take(80).collect())).collect();
+    for (address, account) in addresses {
+        let chosen = prefs.sent_folder(&address);
+        let label = crate::i18n::fmt(tl!("Sent Items for {address}"), &[("address", &address)]);
+        row(ui, &label, |ui| {
+            let own = tl!("Account's Sent Items").to_string();
+            let selected =
+                chosen.and_then(|id| folders.iter().find(|(a, f, _)| *a == account && *f == id)).map(|(_, _, name)| name.clone()).unwrap_or(own);
+            egui::ComboBox::from_id_salt(("opt_sent_folder", address.as_str())).selected_text(selected).show_ui(ui, |ui| {
+                if ui.selectable_label(chosen.is_none(), tl!("Account's Sent Items")).clicked() {
+                    set(app, json!({"sentFolders": [{"address": address, "folder": null}]}));
+                }
+                for (_, id, name) in folders.iter().filter(|(a, _, _)| *a == account) {
+                    if ui.selectable_label(chosen == Some(*id), name).clicked() {
+                        set(app, json!({"sentFolders": [{"address": address, "folder": id}]}));
+                    }
+                }
+            });
+        });
+    }
 }
 
 /// The time zone the calendar is shown in, and a second one for its time bar, each with a label

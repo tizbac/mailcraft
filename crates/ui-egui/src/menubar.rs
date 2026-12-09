@@ -209,6 +209,7 @@ const MESSAGE: &[Row] = &[
     Cmd("mail.replyAndDelete"),
     Cmd("mail.forward"),
     Cmd("mail.forwardAsAttachment"),
+    Cmd("mail.editAsNew"),
     Cmd("mail.viewSource"),
     Sep,
     Cmd("mail.delete"),

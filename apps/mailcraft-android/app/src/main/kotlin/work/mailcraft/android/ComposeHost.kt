@@ -19,12 +19,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.collectAsState
 import uniffi.mailcraft_mobile.ComposeStart
+import uniffi.mailcraft_mobile.ComposeView
 import uniffi.mailcraft_mobile.Core
 
-/** What is said when a message is done with: it is queued (not yet sent from the phone), filed as sent, or kept as a draft. */
+/** What is said when a message is done with: it is queued (its account's round sends it), filed as sent, or kept as a draft. */
 internal fun doneText(texts: Texts, done: ComposeDone): String? = when (done) {
     is ComposeDone.Sent ->
-        if (done.queued) texts.t("Message queued. Sending from this phone is not available yet.") else texts.t("Message sent.")
+        if (done.queued) texts.t("Message queued. It goes with the next Send/Receive.") else texts.t("Message sent.")
     ComposeDone.Saved -> texts.t("Draft saved.")
     ComposeDone.Discarded, ComposeDone.Closed -> null
 }
@@ -52,6 +53,16 @@ internal fun composerActions(c: ComposeController?): ComposerActions = if (c == 
 private val Idle = MutableStateFlow(ComposeUi())
 
 /**
+ * The account whose Send/Receive carries a queued message out: the one it was written from, and
+ * none (every account) when that isn't known or is the "the one the list is in" placeholder.
+ * Nothing for a message that was kept or thrown away.
+ */
+internal fun roundFor(view: ComposeView?, done: ComposeDone): ULong? = when (done) {
+    is ComposeDone.Sent -> if (done.queued) view?.account?.takeIf { it != 0uL } else null
+    else -> null
+}
+
+/**
  * Where the message being written lives for the window: one at a time, started from a reply button, the new
  * message button or a `mailto:` link, ended when it is sent, kept as a draft or discarded, with what is said
  * about that left for the shell to show once.
@@ -61,6 +72,9 @@ internal class ComposeHost(
     private val texts: Texts,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** The owner's Send/Receive of one account (null: every one). A message put in the Outbox is
+     * sent by the round the phone starts for it, so it doesn't wait for the next one. */
+    private val sync: (account: ULong?) -> Unit = {},
 ) {
     private var controller by mutableStateOf<ComposeController?>(null)
 
@@ -146,6 +160,9 @@ internal class ComposeHost(
         LaunchedEffect(state.done) {
             val done = state.done ?: return@LaunchedEffect
             snack = doneText(texts, done)
+            // A message that waits in the Outbox goes now: the phone runs its account's round, which
+            // sends it over SMTP or through its server, instead of leaving it for the next one.
+            if (done is ComposeDone.Sent && done.queued) sync(roundFor(state.view, done))
             current?.reset()
             controller = null
         }
@@ -154,5 +171,5 @@ internal class ComposeHost(
 }
 
 @Composable
-internal fun rememberComposeHost(core: Core, texts: Texts, scope: CoroutineScope): ComposeHost =
-    remember(core) { ComposeHost(core, texts, scope) }
+internal fun rememberComposeHost(core: Core, texts: Texts, scope: CoroutineScope, hub: AccountsHub): ComposeHost =
+    remember(core, hub) { ComposeHost(core, texts, scope, sync = { hub.syncNow(it) }) }

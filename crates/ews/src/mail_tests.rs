@@ -3,10 +3,11 @@
 //! Mail down against the strict stand-in (#252, E6): the first download, a delta, a lost sync
 //! state, a busy server, hostile answers, a refused sign-in, and a message fetched whole.
 
+use std::future::{Future, ready};
 use std::sync::atomic::AtomicBool;
 
 use mailcraft_model::FolderKind;
-use mailcraft_model::sync::{EwsFetchRequest, EwsFolderState, EwsMailRequest, EwsMailResult, EwsScope};
+use mailcraft_model::sync::{EwsFetchRequest, EwsFolderState, EwsMailRequest, EwsMailResult, EwsScope, UnreadWhy};
 
 use crate::standin::{AUTHORIZATION, Hostile, StandIn, block_on};
 use crate::*;
@@ -26,12 +27,12 @@ fn run(standin: &StandIn, request: &EwsMailRequest) -> (Vec<EwsMailResult>, Vec<
     run_as(&client(), standin, request)
 }
 
-fn run_as(client: &Client, standin: &StandIn, request: &EwsMailRequest) -> (Vec<EwsMailResult>, Vec<u32>) {
+fn run_as<E: HttpExchange>(client: &Client, exchange: &E, request: &EwsMailRequest) -> (Vec<EwsMailResult>, Vec<u32>) {
     let (mut pieces, mut waits) = (Vec::new(), Vec::new());
     let cancel = AtomicBool::new(false);
     block_on(sync_mail(
         client,
-        standin,
+        exchange,
         request,
         &cancel,
         &mut |ms| {
@@ -57,7 +58,7 @@ fn the_first_run_lists_the_folders_and_downloads_the_inbox_in_pages() {
     let standin = StandIn::new();
     {
         let mut s = standin.state();
-        for n in 0..450 {
+        for n in 0..1300 {
             s.deliver("inbox", &format!("Mail {n:03}"), n % 2 == 0);
         }
     }
@@ -72,9 +73,9 @@ fn the_first_run_lists_the_folders_and_downloads_the_inbox_in_pages() {
     assert!(folders.changed.iter().all(|f| f.name != "Calendar"));
     assert!(folders.changed.iter().all(|f| f.parent.is_empty()), "folders at the top have no parent here");
     assert!(!pieces.iter().find_map(|p| (!p.hierarchy.is_empty()).then(|| p.hierarchy.clone())).unwrap().is_empty());
-    // 450 messages, 200 to a page.
+    // 1,300 messages, 512 to a page.
     let inbox_pages: Vec<_> = pieces.iter().flat_map(|p| &p.pages).filter(|page| page.messages.len() > 1).collect();
-    assert_eq!(inbox_pages.iter().map(|p| p.messages.len()).collect::<Vec<_>>(), vec![200, 200, 50]);
+    assert_eq!(inbox_pages.iter().map(|p| p.messages.len()).collect::<Vec<_>>(), vec![512, 512, 276]);
     assert!(inbox_pages[0].afresh && !inbox_pages[1].afresh, "only the first page begins a fresh read");
     assert_eq!(inbox_pages.iter().map(|p| p.last).collect::<Vec<_>>(), vec![false, false, true]);
     let first = &inbox_pages[0].messages[0];
@@ -85,6 +86,37 @@ fn the_first_run_lists_the_folders_and_downloads_the_inbox_in_pages() {
     assert!(last(&pieces).whole && !last(&pieces).partial && last(&pieces).errors.is_empty());
     // Each page comes with the state to go on from.
     assert!(pieces.iter().filter(|p| !p.pages.is_empty()).all(|p| p.pages.len() == 1 && !p.pages[0].state.is_empty()));
+}
+
+/// A server that answers every page of a folder it is catching up on with the read states it
+/// already sent (Grommunio, #252): the pages are taken in rather than refused, so the folder is
+/// not left stuck, and every item's read state comes through.
+#[test]
+fn a_folder_whose_read_states_come_back_page_after_page_is_not_stuck() {
+    let standin = StandIn::new();
+    let ids: Vec<String> = {
+        let mut s = standin.state();
+        (0..21_000).map(|n| s.deliver("inbox", &format!("Bulk read {n}"), false)).collect()
+    };
+    let (first, _) = run(&standin, &request());
+    {
+        let mut s = standin.state();
+        s.repeats_read_flags = true;
+        for id in &ids {
+            s.set_read(id, true);
+        }
+    }
+    let hierarchy = first.iter().find_map(|p| (!p.hierarchy.is_empty()).then(|| p.hierarchy.clone())).unwrap();
+    let (pieces, _) = run(&standin, &EwsMailRequest { hierarchy, states: states_of(&first), ..request() });
+    assert!(pieces.iter().all(|p| p.blocked.is_empty() && p.unreadable.is_empty()), "a page of read states is not a page that can't be taken in");
+    assert!(last(&pieces).whole && last(&pieces).errors.is_empty(), "the run ends whole");
+    let pages: Vec<usize> = pieces.iter().flat_map(|p| &p.pages).map(|page| page.read.len()).collect();
+    assert!(pages.iter().all(|n| *n <= mailcraft_model::sync::MAX_EWS_PAGE_READ), "no page hands on more read states than the model takes in");
+    // (Every page is taken whole, however long: nothing the server sent is dropped, and every
+    // item's read state arrives in the run.)
+    let seen: std::collections::HashSet<String> =
+        pieces.iter().flat_map(|p| &p.pages).flat_map(|page| page.read.iter().map(|r| r.id.clone())).collect();
+    assert!(ids.iter().all(|id| seen.contains(id)), "every item's read state came through the run");
 }
 
 /// A server that leaves a folder's class out of the listing unless it is asked for (Grommunio's
@@ -485,6 +517,187 @@ fn a_refused_sign_in_ends_the_run_and_says_so() {
     assert!(standin.state().requests.iter().all(|r| r.status == 401));
 }
 
+/// A transport that never gets an answer, holding a few words of what the connection said.
+struct NoConnection {
+    /// The transport's own words for the trouble; `None` when it has none beyond its kind.
+    said: Option<&'static str>,
+}
+
+impl HttpExchange for NoConnection {
+    fn exchange(&self, _: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+        std::future::ready(Err(TransportError::Unreachable))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.said.map(|words| words.to_owned())
+    }
+}
+
+#[test]
+fn a_server_that_cannot_be_reached_is_named_by_its_address_and_what_the_connection_said() {
+    // Which of the owner's accounts is unreachable, and why, is told by the line a run writes: the
+    // server the owner named in Account Settings, and what the connection itself reported.
+    let stopped = NoConnection { said: Some("the server refused the connection") };
+    let (pieces, _) = run_as(&client(), &stopped, &request());
+    let lines = last(&pieces).errors.clone();
+    assert_eq!(lines, ["Couldn't reach the server at mail.example.org (the server refused the connection)"], "{lines:?}");
+
+    // A transport with no words of its own says the kind of trouble.
+    let (pieces, _) = run_as(&client(), &NoConnection { said: None }, &request());
+    let lines = last(&pieces).errors.clone();
+    assert_eq!(lines, ["Couldn't reach the server at mail.example.org (no connection could be made to it)"], "{lines:?}");
+
+    // The batch of messages a window downloads says the same, in the line the log reads.
+    let cancel = AtomicBool::new(false);
+    let got = block_on(fetch_messages(
+        &client(),
+        &stopped,
+        &EwsFetchRequest { account: 1, email: "ada@example.org".into(), url: URL.into(), ids: vec!["A".into()], ..Default::default() },
+        &cancel,
+        &mut |_| true,
+    ))
+    .unwrap_or_default();
+    let lines = got.errors.clone();
+    assert!(got.offline, "the batch knows the server is not there");
+    assert_eq!(
+        lines,
+        ["Couldn't download the messages from the server: Couldn't reach the server at mail.example.org (the server refused the connection)"],
+        "{lines:?}"
+    );
+}
+
+/// A transport that could not even make the account's server address into a request.
+struct BadSettings;
+
+impl HttpExchange for BadSettings {
+    fn exchange(&self, _: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+        std::future::ready(Err(TransportError::Config))
+    }
+}
+
+#[test]
+fn a_server_the_settings_name_wrong_is_told_as_that_and_not_as_a_network_failure() {
+    // Nothing about the network is to blame, so the line says what to look at and the run does not
+    // call the account offline.
+    let (pieces, _) = run_as(&client(), &BadSettings, &request());
+    let lines = last(&pieces).errors.clone();
+    assert_eq!(
+        lines,
+        ["The account's settings name a server that can't be used: mail.example.org (the address is not one a request can go to)"],
+        "{lines:?}"
+    );
+    assert!(!last(&pieces).whole, "the run did not get anywhere with the server");
+
+    // Where the transport has its own words for the address, they are the ones said.
+    struct BadAddress {
+        said: String,
+    }
+    impl HttpExchange for BadAddress {
+        fn exchange(&self, _: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+            std::future::ready(Err(TransportError::Config))
+        }
+
+        fn trouble(&self) -> Option<String> {
+            Some(self.said.clone())
+        }
+    }
+    let (pieces, _) = run_as(&client(), &BadAddress { said: "the server's address is not a web address".into() }, &request());
+    let lines = last(&pieces).errors.clone();
+    assert_eq!(
+        lines,
+        ["The account's settings name a server that can't be used: mail.example.org (the server's address is not a web address)"],
+        "{lines:?}"
+    );
+}
+
+/// A stand-in that answers everything, except the MIME of `id`, whose answer is longer than the
+/// request may read.
+struct OneHuge {
+    standin: StandIn,
+    id: String,
+}
+
+impl HttpExchange for OneHuge {
+    fn exchange(&self, request: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+        let asked = String::from_utf8_lossy(request.body());
+        let huge = asked.contains("m:GetItem") && asked.contains(&self.id);
+        ready(if huge {
+            Err(TransportError::BodyTooLarge)
+        } else {
+            block_on(self.standin.exchange(request)).unwrap_or(Err(TransportError::Unreachable))
+        })
+    }
+}
+
+#[test]
+fn a_message_larger_than_the_program_reads_is_passed_over_and_the_batch_goes_on() {
+    let standin = StandIn::new();
+    let big = standin.state().deliver("inbox", "Huge log", false);
+    let small = standin.state().deliver("inbox", "Short note", false);
+    let exchange = OneHuge { standin, id: big.clone() };
+    let got = block_on(fetch_messages(
+        &client(),
+        &exchange,
+        &EwsFetchRequest { account: 1, email: "ada@example.org".into(), url: URL.into(), ids: vec![big.clone(), small], ..Default::default() },
+        &AtomicBool::new(false),
+        &mut |_| true,
+    ))
+    .unwrap_or_default();
+    assert_eq!(got.fetched.len(), 1, "the rest of the batch came whole");
+    assert_eq!(got.too_large, [big.as_str()], "the big one waits until it is opened");
+    assert_eq!(got.failed, [big], "and isn't asked for again this session");
+    assert!(got.errors.is_empty(), "one message too large is not a run that stopped: {:?}", got.errors);
+    assert!(!got.offline && got.busy_for.is_none(), "the server was there and answered the rest");
+}
+
+#[test]
+fn a_message_of_a_hundred_megabytes_comes_whole() {
+    // A server's `MimeContent` for a message of over 100 MB: base64 is a third bigger than the
+    // message, so the answer weighs about 140 MB — more than an ordinary request may read, and
+    // within what a request for one message whole is allowed.
+    let standin = StandIn::new();
+    let id = standin.state().deliver("inbox", "Huge log", false);
+    let mime = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5".repeat((100 * 1024 * 1024) / 36 + 1);
+    let body = crate::standin::response(
+        "GetItem",
+        &format!(
+            "<m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message>\
+             <t:MimeContent CharacterSet=\"UTF-8\">{mime}</t:MimeContent><t:ItemId Id=\"{id}\" ChangeKey=\"CQAAABYAAAAx\"/></t:Message></m:Items>\
+             </m:GetItemResponseMessage>"
+        ),
+    )
+    .into_bytes();
+    assert!(body.len() > http::RESPONSE_LIMIT && body.len() < http::WHOLE_MESSAGE_LIMIT, "{} bytes", body.len());
+
+    struct Hundred {
+        standin: StandIn,
+        id: String,
+        body: Vec<u8>,
+    }
+    impl HttpExchange for Hundred {
+        fn exchange(&self, request: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
+            let asked = String::from_utf8_lossy(request.body());
+            ready(if asked.contains("m:GetItem") && asked.contains(&self.id) {
+                Ok(HttpResponse::new(200, self.body.clone()))
+            } else {
+                block_on(self.standin.exchange(request)).unwrap_or(Err(TransportError::Unreachable))
+            })
+        }
+    }
+
+    let got = block_on(fetch_messages(
+        &client(),
+        &Hundred { standin, id: id.clone(), body },
+        &EwsFetchRequest { account: 1, email: "ada@example.org".into(), url: URL.into(), ids: vec![id], ..Default::default() },
+        &AtomicBool::new(false),
+        &mut |_| true,
+    ))
+    .unwrap_or_default();
+    assert_eq!(got.fetched.len(), 1, "the big message came, not passed over");
+    assert!(got.fetched[0].mime.len() >= 100 * 1024 * 1024, "{} bytes of message", got.fetched[0].mime.len());
+    assert!(got.failed.is_empty() && got.too_large.is_empty() && got.errors.is_empty(), "{got:?}");
+}
+
 #[test]
 fn the_inbox_pass_reads_the_inbox_alone() {
     let standin = StandIn::new();
@@ -543,14 +756,18 @@ fn a_server_that_ignores_the_page_size_is_believed_when_every_change_is_readable
     assert_eq!(pages.len(), 1);
     assert!(pages[0].last && !pages[0].state.is_empty());
     assert!(last(&pieces).blocked.is_empty());
-    // A page larger than the model takes in is no page (the folder is named, not cut).
+    // A page larger than one used to take in is taken whole: nothing the server sent is dropped,
+    // and the folder goes on with the state that covers all of it.
     let standin = StandIn::new();
     for n in 0..2_100 {
         standin.state().deliver("inbox", &format!("Mail {n}"), false);
     }
     standin.state().ignores_max = true;
     let (pieces, _) = run(&standin, &EwsMailRequest { inbox_pass: true, list_folders: false, ..request() });
-    assert!(subjects(&pieces).is_empty() && last(&pieces).blocked.len() == 1 && !last(&pieces).whole);
+    let end = last(&pieces);
+    assert_eq!(subjects(&pieces).len(), 2_100);
+    assert!(end.blocked.is_empty() && end.unreadable.is_empty() && end.errors.is_empty());
+    assert!(pieces.iter().flat_map(|p| &p.pages).all(|page| !page.state.is_empty()));
 }
 
 #[test]
@@ -604,6 +821,94 @@ fn a_blocked_folder_leaves_the_others_to_be_read_and_is_no_server_failing() {
 }
 
 #[test]
+fn a_folder_the_server_will_not_read_is_named_with_its_code_and_the_others_go_on() {
+    let standin = StandIn::new();
+    let (broken, inbox) = {
+        let mut s = standin.state();
+        s.deliver("inbox", "Kickoff", false);
+        let broken = s.add_folder("Broken");
+        s.deliver(&broken, "Stuck", false);
+        (broken, s.folder_id("inbox").unwrap())
+    };
+    standin.state().refuse_sync = vec![broken.clone()];
+    let (pieces, _) = run(&standin, &request());
+    // The other folders were read: only the refused one was left out.
+    assert_eq!(subjects(&pieces), ["Kickoff"]);
+    // It is named by its server id (the engine says it as the owner knows it), with the server's
+    // code and no line of the server's words; the run is not whole.
+    let end = last(&pieces);
+    assert_eq!(end.unread.len(), 1);
+    assert_eq!(
+        (end.unread[0].folder.as_str(), end.unread[0].code.as_str(), end.unread[0].why),
+        (broken.as_str(), "ErrorInternalServerError", UnreadWhy::Code)
+    );
+    assert!(end.errors.is_empty(), "the engine says it, with the owner's name for the folder");
+    assert!(!end.whole && !end.partial);
+    // The Inbox was read before the refused folder: a failure later in the run does not make it
+    // look empty.
+    assert!(pieces.iter().flat_map(|p| &p.pages).any(|page| page.folder == inbox));
+}
+
+#[test]
+fn a_folder_whose_answer_is_no_document_is_named_as_a_broken_answer() {
+    let standin = StandIn::new();
+    let (broken, _) = {
+        let mut s = standin.state();
+        s.deliver("inbox", "Kickoff", false);
+        let broken = s.add_folder("Broken");
+        s.deliver(&broken, "Stuck", false);
+        (broken, s.folder_id("inbox").unwrap())
+    };
+    standin.state().bad_sync = vec![broken.clone()];
+    let (pieces, _) = run(&standin, &request());
+    // The folder is named with the kind of failure: its answer wasn't a document at all.
+    let end = last(&pieces);
+    assert_eq!(end.unread.len(), 1);
+    assert_eq!((end.unread[0].folder.as_str(), end.unread[0].why), (broken.as_str(), UnreadWhy::Malformed));
+    assert!(end.unread[0].code.is_empty());
+    // The answer itself is kept for the owner, with the operation that asked and the status.
+    let answer = end.unread[0].answer.as_deref().expect("the answer that couldn't be used is kept");
+    assert_eq!((answer.operation.as_str(), answer.status), ("SyncFolderItems", 200));
+    assert!(answer.body.contains("Sign in"), "{}", answer.body);
+    assert_eq!(answer.reason, "the server's answer wasn't a document that could be read");
+    // The other folders were read.
+    assert_eq!(subjects(&pieces), ["Kickoff"]);
+    assert!(!end.whole);
+}
+
+#[test]
+fn a_broken_answer_says_which_way_it_could_not_be_used() {
+    let standin = StandIn::new();
+    standin.state().deliver("inbox", "Kickoff", false);
+    standin.state().hostile = Some(Hostile::NotXml);
+    let (pieces, _) = run(&standin, &request());
+    let end = last(&pieces);
+    assert!(end.errors.iter().any(|line| line.contains("wasn't a document that could be read")), "the line says which way: {:?}", end.errors);
+    assert!(!end.whole);
+}
+
+#[test]
+fn three_folders_in_a_row_that_the_server_will_not_read_end_the_run() {
+    let standin = StandIn::new();
+    let ids = {
+        let mut s = standin.state();
+        let ids: Vec<String> = (0..4).map(|n| s.add_folder(&format!("Box {n}"))).collect();
+        s.deliver("inbox", "Kickoff", false);
+        for (n, id) in ids.iter().enumerate() {
+            s.deliver(id, &format!("In box {n}"), false);
+        }
+        ids
+    };
+    // The Inbox is read first, then the boxes in the order they came: the first three are refused.
+    standin.state().refuse_sync = ids[..3].to_vec();
+    let (pieces, _) = run(&standin, &request());
+    // The Inbox came, and no box did: the run ended at the third folder in a row it couldn't read.
+    assert_eq!(subjects(&pieces), ["Kickoff"]);
+    assert_eq!(last(&pieces).unread.len(), 3);
+    assert!(!last(&pieces).whole);
+}
+
+#[test]
 fn folders_that_are_blocked_do_not_count_towards_the_folders_in_a_row_that_end_a_run() {
     let standin = StandIn::new();
     let (blocked, last_box) = {
@@ -651,6 +956,11 @@ fn a_message_is_fetched_whole_and_the_missing_and_the_refused_are_told() {
     standin.state().hostile = Some(Hostile::NotXml);
     let got = block_on(fetch_messages(&client(), &standin, &fetch, &cancel, &mut |_| true)).unwrap();
     assert!(got.fetched.is_empty() && got.failed.len() == 2);
+    // Why each couldn't be had: the answer wasn't a document, and the answer itself is kept for
+    // the owner (a host writes it where they can look at it).
+    assert_eq!(got.failures.len(), 2);
+    assert!(got.failures.iter().all(|f| f.why == "the server's answer wasn't a document that could be read"), "{:?}", got.failures);
+    assert!(got.failures.iter().all(|f| f.answer.is_some()));
 }
 
 /// A server whose answer for one message is longer than the request's limit.

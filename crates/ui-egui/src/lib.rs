@@ -96,6 +96,9 @@ pub mod check_names;
 #[cfg(test)]
 mod check_names_tests;
 pub mod chrome;
+pub mod classic_menus;
+#[cfg(test)]
+mod classic_menus_tests;
 mod clicks;
 #[cfg(test)]
 mod clicks_tests;
@@ -451,6 +454,10 @@ pub struct Services {
     /// through the returned channel and wakes the UI; a dropped sender counts as cancelled. The
     /// app shows one dialog at a time ([`files`]).
     pub file_dialog: Option<Box<dyn Fn(FileDialogRequest) -> Receiver<Option<Vec<String>>>>>,
+    /// Desktop: hand files to the system as a drag the owner is making now into Explorer or a
+    /// file manager, and return when it ends (dropped or cancelled). Absent in the browser and
+    /// the tests; the window writes the files and takes them away afterwards.
+    pub drag_out: Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>>,
     /// Web: open a file picker; what is picked arrives later through `picked`, each file with
     /// what the picker was opened for (`mailbox`, `import`, `attach`, …) and the message being
     /// written that asked, as given here ([`Delivered::picked`]): the picker's answer is never
@@ -605,6 +612,12 @@ pub struct Services {
     /// so account setup can tell an address on an Exchange server from one on an IMAP server.
     /// Only the domain is given, and none of the hosts is asked anything.
     pub lookup_autodiscover: Option<Box<dyn Fn(String) -> Receiver<Result<Vec<String>, String>>>>,
+    /// Desktop: obtain a Linchange application password through the server's own browser page.
+    /// The account password and second factor are typed there, never here; the host opens the
+    /// page and waits for the person to allow it. The result is the password a Linchange account
+    /// uses for IMAP and SMTP, named for this computer, and the calendars' and address books'
+    /// homes its server names ([`LinchangeApproval`]), found from the same host.
+    pub linchange_sign_in: Option<Box<dyn Fn(LinchangeSignInRequest) -> Receiver<Result<LinchangeApproval, String>>>>,
     /// Desktop: try signing in to an account's servers with a secret (a password, or an access
     /// token for an account that signs in on its provider's page) on a background thread, before
     /// the account is added. The third is the outgoing server's own password when it has one of
@@ -734,7 +747,7 @@ pub struct Services {
     /// tests: subscribed calendars are then listed with what they held and not updated.
     pub subscription: Option<Box<dyn Fn(SubscriptionJob) -> Receiver<SubscriptionDone>>>,
     /// Desktop: read an account's calendars from its CalDAV server (#209, `mailcraft_net::dav::look`),
-    /// on a background thread, when `MAILCRAFT_DAV=1` and the account is due. The job holds the
+    /// on a background thread, when the account is due. The job holds the
     /// account's passwords by origin; the host sends one only in answer to that origin's own
     /// challenge, over TLS, to the pinned certificate when one is set. Absent in the browser and
     /// the tests.
@@ -886,6 +899,11 @@ pub trait RichClipboard {
     fn image(&self) -> Option<Vec<u8>> {
         None
     }
+    /// Excel's "XML Spreadsheet" clipboard data (SpreadsheetML), when the clipboard has one: a
+    /// range copied on Windows carries it beside "HTML Format". `edit.paste` makes it a table.
+    fn spreadsheet(&self) -> Option<String> {
+        None
+    }
     /// Whether the clipboard holds a picture, without reading it where that is cheaper.
     fn has_image(&self) -> bool {
         self.image().is_some()
@@ -1029,6 +1047,29 @@ pub struct OAuthFound {
     pub base_scopes: Option<String>,
 }
 
+/// What the host needs to obtain a Linchange application password ([`Services::linchange_sign_in`]).
+pub struct LinchangeSignInRequest {
+    /// The Linchange web origin (`https://mail.example.org`).
+    pub server: String,
+    /// The account's address: the host looks for the account's calendars and address books under
+    /// the server's own name, once the approval is given.
+    pub email: String,
+    /// What the account page shows for this credential (`MailCraft on the laptop`).
+    pub description: String,
+    /// Set when the owner gives up waiting, for the host to stop polling.
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What a Linchange approval came to ([`Services::linchange_sign_in`]): the application password
+/// the server's page created, and the calendar and contact homes the same server names (empty
+/// when it names none, or they are on a host the password isn't sent to without asking).
+#[derive(Clone)]
+pub struct LinchangeApproval {
+    pub password: String,
+    pub calendar_homes: Vec<String>,
+    pub contact_homes: Vec<String>,
+}
+
 /// What the host needs to sign an account's owner in ([`Services::sign_in`]). A sign-in on the
 /// provider's page that ends without tokens in one of the ways the window has something of its
 /// own to say about is answered with exactly [`approval::NEEDS_APPROVAL`],
@@ -1125,6 +1166,16 @@ fn switched(p: &serde_json::Value, now: bool) -> Result<bool, String> {
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub tab: String,
+    /// The table cell the owner last clicked, as (the table's place in the text, row, cell): the
+    /// one the Borders dialog changes. Not kept between runs.
+    #[serde(skip)]
+    pub table_cell: Option<(usize, usize, usize)>,
+    /// Where the owner's caret stands in that cell, as (the table's place, row, cell, character).
+    /// Not kept between runs.
+    #[serde(skip)]
+    pub table_caret: Option<(usize, usize, usize, usize)>,
+    /// The other end of the selection in that cell, when there is one.
+    pub table_anchor: Option<(usize, usize, usize, usize)>,
     pub backstage: bool,
     pub backstage_page: String,
     pub ribbon_collapsed: bool,
@@ -1319,6 +1370,9 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             tab: "Home".into(),
+            table_cell: None,
+            table_caret: None,
+            table_anchor: None,
             backstage: false,
             backstage_page: "info".into(),
             ribbon_collapsed: false,
@@ -1440,9 +1494,14 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         r#"{"name": string (signature; or "account": number for its default)} — desktop owner only; opens the system file picker"#,
     ),
     ("ui.tab", "Show Ribbon Tab", "Ribbon", r#"{"tab": "Home"|"Send / Receive"|"Folder"|"View"|"Help"}"#),
-    ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"about"}"#),
+    ("ui.backstage", "File", "Ribbon", r#"{"value"?: bool, "page"?: "info"|"open"|"options"|"signatures"|"about"}"#),
     ("ui.collapseRibbon", "Collapse the Ribbon", "Ribbon", r#"{"value"?: bool}"#),
-    ("ui.ribbonMode", "Ribbon Layout", "View › Layout", r#"{"value": "simplified"|"classic"}"#),
+    (
+        "ui.ribbonMode",
+        "Ribbon Layout",
+        "View › Layout",
+        r#"{"value": "simplified"|"classic"|"menus"} — "menus" turns the ribbon off and puts a bar of classic menus in its place"#,
+    ),
     (
         "ui.showFormattingMarks",
         "Show/Hide formatting marks",
@@ -2051,6 +2110,9 @@ pub struct MailApp {
     signature_note: Option<signatures::Note>,
     pub(crate) signature_file_preview: Option<(String, String, Result<mailcraft_model::Signature, String>)>,
     pub(crate) signature_file_history: signature_files::History,
+    /// A paste into a signature whose pictures are still being downloaded from the web: the HTML,
+    /// the selection and a channel for each address, taken up when they arrive.
+    pub(crate) signature_paste: Option<compose::editor::PendingSignaturePaste>,
     /// File › Signatures › Rename: the name being typed for a signature, until it is kept.
     signature_rename: Option<signatures::Rename>,
     /// The last input the window was given, by kind only (never what was typed), for
@@ -2212,6 +2274,7 @@ pub struct MailApp {
     mail_only_next: bool,
     /// A sign-in the host is waiting on (the owner is in the browser).
     signing_in: Option<SigningIn>,
+
     /// Revocations at Google under way for accounts removed ([`google_revoke`]).
     revoking: Vec<google_revoke::Revoking>,
     /// Sign-ins called off because their Google account was removed: what they still bring is
@@ -2227,6 +2290,11 @@ pub struct MailApp {
     signed_in_grant: std::collections::HashMap<Id, microsoft_removed::Grant>,
     /// The application the sign-in for an account being set up went through.
     setup_client: Option<String>,
+
+    /// Account setup on a Linchange server: the application password the browser approval
+    /// brought, and the flag that stops the wait.
+    setup_linchange_sign_in: Option<Receiver<Result<LinchangeApproval, String>>>,
+    setup_linchange_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// How long each Encrypted message has been on screen, as (since, last seen) in milliseconds
     /// and the frame it was last seen in: one is opened only after it has stayed (#30 part 6).
     decrypt_dwell: std::collections::HashMap<Id, (f64, f64, u64)>,
@@ -2553,6 +2621,7 @@ impl MailApp {
             signature_note: None,
             signature_file_preview: None,
             signature_file_history: Default::default(),
+            signature_paste: None,
             signature_rename: None,
             input_trail: std::collections::VecDeque::new(),
             reveal_selection: false,
@@ -2614,12 +2683,16 @@ impl MailApp {
             shared_check_next: None,
             mail_only_next: false,
             signing_in: None,
+
             revoking: Vec::new(),
             revoking_sign_ins: Vec::new(),
             google_not_revoked: false,
             microsoft_removed: Vec::new(),
             signed_in_grant: Default::default(),
             setup_client: None,
+
+            setup_linchange_sign_in: None,
+            setup_linchange_cancel: None,
             decrypting: Default::default(),
             decrypt_dwell: Default::default(),
             owner_chose: Vec::new(),
@@ -3621,7 +3694,7 @@ impl MailApp {
                     self.ui.ribbon_mode = mode;
                     Ok(json!({"value": mode.code()}))
                 }
-                None => Err("`value` is simplified or classic".into()),
+                None => Err("`value` is simplified, classic or menus".into()),
             },
             "ui.dialog" => {
                 let Some(name) = s("name") else { return Some(Err("missing `name`".into())) };
@@ -4697,6 +4770,49 @@ impl MailApp {
     /// Account setup: what the sign-in started with `begin_setup_sign_in` came to, once it has.
     pub(crate) fn take_setup_sign_in(&mut self) -> Option<Result<Tokens, String>> {
         self.setup_sign_in.take()
+    }
+
+    /// Account setup on a Linchange server: ask the host to obtain an application password
+    /// through the server's browser page. The account password and second factor stay there.
+    pub(crate) fn begin_linchange_sign_in(
+        &mut self,
+        server: String,
+        email: String,
+        description: String,
+    ) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>, String> {
+        self.setup_linchange_sign_in = None;
+        // Work Offline: the approval would reach a server and open the browser for it.
+        if self.offline() {
+            return Err(crate::send_receive::said());
+        }
+        let Some(sign_in) = self.services.linchange_sign_in.as_ref() else {
+            return Err(tl!("This build can't sign in to Linchange").to_string());
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = LinchangeSignInRequest { server, email, description, cancel: cancel.clone() };
+        self.setup_linchange_cancel = Some(cancel.clone());
+        self.setup_linchange_sign_in = Some(sign_in(request));
+        Ok(cancel)
+    }
+
+    /// Account setup: whether the Linchange browser approval has answered, without taking the
+    /// answer out until there is one.
+    pub(crate) fn poll_linchange_sign_in(&mut self) -> Option<Result<LinchangeApproval, String>> {
+        let answer = match self.setup_linchange_sign_in.as_ref()?.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(tl!("The Linchange sign-in stopped unexpectedly").to_string()),
+        };
+        self.setup_linchange_sign_in = None;
+        Some(answer)
+    }
+
+    /// Give up the Linchange approval this wizard is waiting for, if it is.
+    pub(crate) fn cancel_linchange_sign_in(&mut self) {
+        if let Some(cancel) = self.setup_linchange_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.setup_linchange_sign_in = None;
     }
 
     /// Account setup: the account exists now; keep what signing in brought back for it.
@@ -7247,6 +7363,12 @@ impl MailApp {
         self.frame_ms = now_ms() - t0;
         self.report_dirty();
         text_menu::finish(&ctx, menus);
+    }
+
+    /// Takes away the files the last message drag carried, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_drag_scratch(&self) {
+        drag_out::clear_scratch();
     }
 
     /// The window's close button. MailCraft saves by itself, so closing only waits for a message

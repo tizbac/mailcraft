@@ -1,0 +1,1 @@
+- **Address books on a card server are kept both ways on the desktop**: the books a home lists and their cards are read, and a contact made, changed or deleted here goes up with `If-Match` (`If-None-Match: *` on a create), written into the card the server sent so a photo, keys and another program's fields stay. A conflict is held for the owner as a calendar's is.

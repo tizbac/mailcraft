@@ -66,6 +66,9 @@ struct Job {
     stretch: (Timestamp, Timestamp),
     cancel: Arc<AtomicBool>,
     rx: Receiver<EwsDirectoryResult>,
+    /// Asked for by the owner for a meeting in the mail ([`MailApp::ews_calendar_around`]): the
+    /// reading pane says it is looking for that meeting.
+    around: bool,
 }
 
 /// The job in flight, the stretches each account's calendar was read for and when, and the reads
@@ -75,6 +78,14 @@ pub(crate) struct EwsCalendar {
     job: Option<Job>,
     read: HashMap<Id, Vec<(Timestamp, Timestamp, f64)>>,
     failures: HashMap<Id, (u32, f64)>,
+}
+
+impl EwsCalendar {
+    /// Whether the read in flight was asked for by the owner for a meeting in the mail: the
+    /// reading pane says it is looking for that meeting.
+    pub(crate) fn around_busy(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.around)
+    }
 }
 
 impl MailApp {
@@ -145,10 +156,58 @@ impl MailApp {
             let cancel = Arc::new(AtomicBool::new(false));
             let stretch = (request.from, request.to);
             let rx = run(EwsCalendarJob { request, secret, cancel: cancel.clone() });
-            self.ews_calendar.job = Some(Job { account, opening: self.session.openings(), stretch, cancel, rx });
+            self.ews_calendar.job = Some(Job { account, opening: self.session.openings(), stretch, cancel, rx, around: false });
             return true;
         }
         false
+    }
+
+    /// Ask the Exchange server of `account` for the days round `day` now, as the job of
+    /// [`ews_calendar_tick`](Self::ews_calendar_tick) does when the calendar is in front: for a
+    /// meeting that should be on the calendar and hasn't come down (an invitation in the mail
+    /// that is to be answered, [`crate::reading`]). It only reads: nothing is sent up with it.
+    /// Why not, when it can't be asked now.
+    pub(crate) fn ews_calendar_around(&mut self, account: Id, day: mailcraft_time::Date) -> Result<(), String> {
+        if self.services.ews_calendar.is_none() {
+            return Err(tl!("This build can't reach the account's calendar.").to_string());
+        }
+        let Some(a) = self.session.mailbox.account(account) else {
+            return Err(tl!("This account isn't in this mailbox.").to_string());
+        };
+        if a.kind != AccountKind::Exchange || a.ews.is_none() {
+            return Err(tl!("This account has no calendar on a server.").to_string());
+        }
+        if self.offline() {
+            return Err(crate::send_receive::said());
+        }
+        if self.unconfirmed {
+            return Err(tl!("Confirm this mailbox's servers first.").to_string());
+        }
+        if self.data_removed || self.opening.is_some() {
+            return Err(tl!("The calendar can't be asked right now.").to_string());
+        }
+        if self.jmap_refused.contains(&account) || self.ews_certificate.contains_key(&account) {
+            return Err(tl!("The Exchange server's sign-in needs your attention: File › Info.").to_string());
+        }
+        if self.ews_calendar.job.is_some() || matches!(self.sync_rx, Some(MailRun::Ews { .. })) || self.session.driver.round.is_queued(account) {
+            return Err(tl!("The calendar is being updated already.").to_string());
+        }
+        // Nothing is asked for: without a password at hand, a Send/Receive asks for it first.
+        let Some(secret) = self.ews_secret(account) else {
+            return Err(tl!("Send/Receive asks for the Exchange server's password first.").to_string());
+        };
+        let (from, to) = self.session.days_as_instants(day.add_days(-1), day.add_days(2));
+        let Ok(request) = ews_directory_request(&self.session, account, Some(from), Some(to), Part::Calendar, false) else {
+            return Err(tl!("This account's calendar can't be asked right now.").to_string());
+        };
+        let Some(run) = self.services.ews_calendar.as_ref() else {
+            return Err(tl!("This build can't reach the account's calendar.").to_string());
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stretch = (request.from, request.to);
+        let rx = run(EwsCalendarJob { request, secret, cancel: cancel.clone() });
+        self.ews_calendar.job = Some(Job { account, opening: self.session.openings(), stretch, cancel, rx, around: true });
+        Ok(())
     }
 
     /// Whether `window` of `account`'s calendar was read in the last few minutes.

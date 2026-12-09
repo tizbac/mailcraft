@@ -16,6 +16,22 @@ fn client() -> Client {
     Client::new(URL, secret()).unwrap()
 }
 
+#[test]
+fn an_address_names_its_server_for_the_line_about_a_connection_that_failed() {
+    let host = |url: &str| Client::new(url, secret()).ok().map(|client| client.host());
+    assert_eq!(host("https://mail.example.org/EWS/Exchange.asmx"), Some("mail.example.org".to_owned()));
+    assert_eq!(host("https://Mail.Example.org:444/EWS/Exchange.asmx"), Some("mail.example.org:444".to_owned()), "as written, lower case");
+    assert_eq!(host("http://127.0.0.1:1/EWS/Exchange.asmx"), Some("127.0.0.1:1".to_owned()), "a port is part of which server it is");
+    assert_eq!(host("https://[::1]:28443/EWS/Exchange.asmx"), Some("[::1]:28443".to_owned()), "an IPv6 address in brackets");
+    // Nothing beyond the host and its port: no path, no query, no name in front of it.
+    assert_eq!(host("https://mail.example.org/adam@example.org/EWS"), Some("mail.example.org".to_owned()));
+    assert_eq!(host("https://mail.example.org?what=adam@example.org"), Some("mail.example.org".to_owned()));
+    // A host is held short: a line says which server, not every byte of an address.
+    let long = host(&format!("https://{}a.example.org/EWS", "x".repeat(300))).unwrap_or_default();
+    assert_eq!(long.len(), 100, "held to a length, never the whole address: {long}");
+    assert!(long.chars().all(|c| c == 'x'), "the first hundred characters of it: {long}");
+}
+
 fn check(standin: &StandIn) -> Result<FolderInfo, Error> {
     block_on(client().check(standin)).unwrap()
 }
@@ -165,7 +181,10 @@ fn prefixes_are_the_documents_own_choice() {
 fn an_element_in_the_wrong_namespace_is_not_the_one_asked_for() {
     let body = reply_with("NoError", "").replace("services/2006/messages", "services/2006/elsewhere");
     let reply = Reply::parse(body.as_bytes()).unwrap();
-    assert_eq!(GetFolder::new(&[DistinguishedFolder::Inbox]).answer(&reply).unwrap_err(), Error::Unexpected);
+    assert!(matches!(
+        GetFolder::new(&[DistinguishedFolder::Inbox]).answer(&reply).unwrap_err(),
+        Error::UnexpectedWhat(what) if what.contains("GetFolderResponse")
+    ));
 }
 
 #[test]
@@ -352,9 +371,10 @@ fn a_flood_of_elements_with_a_wide_namespace_costs_a_small_multiple_of_the_body(
     let flood = format!("<a xmlns=\"{}\">{}</a>", "n".repeat(2_000), "<b/>".repeat(399_000));
     assert!(flood.len() > 1_500_000);
     assert_eq!(xml::parse(flood.as_bytes()).unwrap_err(), xml::Malformed);
-    // The budget is a small multiple of the body, and has an end.
+    // The budget is a small multiple of the body, and has an end: room for a message fetched
+    // whole, whose base64 text is one element ([`MAX_MIME_TEXT]).
     assert!(xml::budget(flood.len()) < 30 * 1024 * 1024);
-    assert_eq!(xml::budget(usize::MAX), 64 * 1024 * 1024);
+    assert_eq!(xml::budget(usize::MAX), 512 * 1024 * 1024);
     // What fits holds the namespace once: the nodes point to the one copy.
     let fits = format!("<a xmlns=\"{}\">{}</a>", "n".repeat(2_000), "<b>x</b>".repeat(1_000));
     let tree = xml::parse(fits.as_bytes()).unwrap();
@@ -767,4 +787,107 @@ fn a_get_item_answer_with_ten_megabytes_of_mime_fits() {
     // ... and the room for a message has an end.
     let huge = format!("<a><MimeContent>{}</MimeContent></a>", "x".repeat(xml::MAX_MIME_TEXT + 1));
     assert_eq!(xml::parse(huge.as_bytes()).unwrap().children[0].text, "");
+}
+
+#[test]
+fn a_message_whole_of_more_than_an_ordinary_answer_is_read() {
+    // A 100 MB message comes as about 133 MB of base64 inside the envelope: more than any other
+    // request's answer may weigh, and within what a request for one message whole is allowed.
+    let mime = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5".repeat(100 * 1024 * 1024 / 48);
+    let body = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message>\
+         <t:MimeContent CharacterSet=\"UTF-8\">{mime}</t:MimeContent><t:ItemId Id=\"{}\" ChangeKey=\"{}\"/></t:Message></m:Items>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}",
+        id("item", 1, 152),
+        id("key", 1, 44)
+    );
+    assert!(body.len() > http::RESPONSE_LIMIT && body.len() < http::WHOLE_MESSAGE_LIMIT, "{} bytes", body.len());
+    let (tree, cost) = xml::parse_with_cost(body.as_bytes()).unwrap_or_else(|e| panic!("a whole message of 100 MB is read, not refused: {e}"));
+    assert!(cost <= xml::budget(body.len()), "{cost} of {}", xml::budget(body.len()));
+    let message = tree.find(&["Body", "GetItemResponse", "ResponseMessages", "GetItemResponseMessage", "Items", "Message"]).unwrap();
+    assert_eq!(message.child("MimeContent").unwrap().text.len(), mime.len());
+    // Only the request that asks for a message whole is allowed that much; the rest keep the
+    // ordinary limit, and lowering it still works.
+    let asked = HttpRequest::soap(URL, &secret(), body.clone()).unwrap();
+    assert_eq!(asked.max_response_bytes(), http::RESPONSE_LIMIT);
+    assert_eq!(asked.clone().for_whole_message().max_response_bytes(), http::WHOLE_MESSAGE_LIMIT);
+    assert_eq!(asked.for_whole_message().with_response_limit(1 << 20).max_response_bytes(), 1 << 20);
+}
+
+/// The schema lets a response message leave its `ResponseCode` out (some servers do, on a
+/// success): the answer is still the request's, and the message is read. An error without one is
+/// an error without a name, not an answer to another request.
+#[test]
+fn a_response_message_without_a_code_is_read() {
+    let body = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Success\"><m:Items><t:Message>\
+         <t:MimeContent CharacterSet=\"UTF-8\">SGVsbG8=</t:MimeContent><t:ItemId Id=\"item\"/></t:Message></m:Items>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(body.as_bytes()).unwrap();
+    assert_eq!(crate::items::GetItemMime::new("item").answer(&reply).unwrap(), b"Hello");
+    let error = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Error\"><m:MessageText>The item can't be found.</m:MessageText>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(error.as_bytes()).unwrap();
+    assert_eq!(crate::items::GetItemMime::new("item").answer(&reply).unwrap_err(), Error::Server(ResponseCode::Other(String::new())));
+}
+
+/// Some servers leave `ResponseClass` off a success too (Grommunio and others answer `GetItem`
+/// that way), with no code beside it: the answer is still the request's, and the message is read.
+/// A code that names an error is an error even without a class.
+#[test]
+fn a_response_message_without_a_class_is_read() {
+    let body = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage><m:Items><t:Message>\
+         <t:MimeContent CharacterSet=\"UTF-8\">SGVsbG8=</t:MimeContent><t:ItemId Id=\"item\"/></t:Message></m:Items>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(body.as_bytes()).unwrap();
+    assert_eq!(crate::items::GetItemMime::new("item").answer(&reply).unwrap(), b"Hello");
+    // A code alone, naming an error, is the error it names.
+    let error = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage><m:ResponseCode>ErrorItemNotFound</m:ResponseCode>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(error.as_bytes()).unwrap();
+    assert_eq!(crate::items::GetItemMime::new("item").answer(&reply).unwrap_err(), Error::Server(ResponseCode::ItemNotFound));
+    // A success with `NoError` alone is a success.
+    let success = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message>\
+         <t:MimeContent CharacterSet=\"UTF-8\">SGVsbG8=</t:MimeContent></t:Message></m:Items></m:GetItemResponseMessage>\
+         </m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(success.as_bytes()).unwrap();
+    assert_eq!(crate::items::GetItemMime::new("item").answer(&reply).unwrap(), b"Hello");
+}
+
+/// A download answer that isn't the one expected says what it lacked, so that the owner (and the
+/// saved answer) can tell a server answering oddly from a message that isn't there.
+#[test]
+fn a_download_answer_says_what_it_lacked() {
+    let body = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(body.as_bytes()).unwrap();
+    let error = crate::items::GetItemMime::new("item").answer(&reply).unwrap_err();
+    assert_eq!(error.to_string(), "the server's answer is not the answer to the request: its answer has no Items");
+    let body = format!(
+        "{ENVELOPE_OPEN}<m:GetItemResponse xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\">\
+         <m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode>\
+         <m:Items><t:Message><t:ItemId Id=\"item\"/></t:Message></m:Items>\
+         </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>{ENVELOPE_CLOSE}"
+    );
+    let reply = Reply::parse(body.as_bytes()).unwrap();
+    let error = crate::items::GetItemMime::new("item").answer(&reply).unwrap_err();
+    assert_eq!(error.to_string(), "the server's answer is not the answer to the request: the message has no MimeContent");
 }

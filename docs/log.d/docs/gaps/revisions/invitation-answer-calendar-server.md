@@ -1,0 +1,1 @@
+| 2026-12-02 | minor | Gap 9: an invitation on a calendar server (CalDAV) account is answered by making the meeting on that server's calendar, which goes up with the next Send/Receive; a calendar whose server won't take new events still waits |

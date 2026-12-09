@@ -889,9 +889,19 @@ pub(crate) fn field(ui: &mut Ui, icon: &str, value: &str, label: &str, link: boo
 /// folder ([`folder_name`]).
 fn kept_in(app: &MailApp, c: &Contact) -> Option<String> {
     let mailbox = &app.session.mailbox;
-    let place = match mailbox.contact_folder(c.folder) {
-        Some(_) => folder_name(mailbox, c.folder),
-        None => widgets::place_name(mailbox, c.origin.account),
+    // (A contact of one of the account's own server's address books is kept in that book.)
+    let place = if !c.book_id.is_empty() {
+        mailbox
+            .contact_books
+            .iter()
+            .find(|book| book.account == c.origin.account && book.id == c.book_id)
+            .map(|book| book.name.clone())
+            .unwrap_or_else(|| c.book.clone())
+    } else {
+        match mailbox.contact_folder(c.folder) {
+            Some(_) => folder_name(mailbox, c.folder),
+            None => widgets::place_name(mailbox, c.origin.account),
+        }
     };
     (c.origin.is_remote() || !people::contact_accounts(mailbox).is_empty()).then_some(place)
 }
@@ -930,6 +940,16 @@ fn who(mailbox: &Mailbox, address: &str) -> String {
 /// Whether the contact is in a folder its account may only read (`contacts_remote::changeable`):
 /// the card says so beside whose it is, before Edit or Delete is tried.
 fn read_only_here(app: &MailApp, c: &Contact) -> bool {
+    // (An address-book contact follows the rights the server gave that book.)
+    if c.origin.account != 0 && !c.book_id.is_empty() {
+        return !app
+            .session
+            .mailbox
+            .contact_books
+            .iter()
+            .find(|book| book.account == c.origin.account && book.id == c.book_id)
+            .is_some_and(|book| book.rights == mailcraft_model::Rights::Edit);
+    }
     mailcraft_engine::cmd::contacts_remote::read_only(&app.session.mailbox, c)
 }
 
@@ -940,18 +960,26 @@ fn card_kept_in(app: &MailApp, ui: &mut Ui, c: &Contact) {
     ui.add_space(10.0);
     let line = crate::i18n::fmt(tl!("Kept in: {folder}"), &[("folder", &place)]);
     if read_only_here(app, c) {
-        field(ui, "account", &line, tl!("(read only)"), false).on_hover_text(tl!(
-            "This contacts folder can only be read, so this contact can't be edited or deleted here. Favorite is kept on this computer."
-        ));
+        let why = if c.book_id.is_empty() {
+            tl!("This contacts folder can only be read, so this contact can't be edited or deleted here. Favorite is kept on this computer.")
+                .to_string()
+        } else {
+            tl!("The address book this contact came from can only be read: the server hasn't given this account permission to change its contacts.")
+                .to_string()
+        };
+        field(ui, "account", &line, tl!("(read only)"), false).on_hover_text(why);
     } else {
         field(ui, "account", &line, "", false);
     }
-    if let Some(change) = app.session.mailbox.contact_changes.iter().find(|change| change.contact == c.id) {
+    let pending = app.session.mailbox.contact_changes.iter().find(|change| change.contact == c.id);
+    // (A contact of a server's own address book waits in that book's queue.)
+    let pending_book = pending.is_none() && app.session.mailbox.book_contact_changes.iter().any(|change| change.contact == c.id);
+    if pending.is_some() || pending_book {
         field(ui, "sync", tl!("Not sent yet"), "", false)
             .on_hover_text(tl!("This change is on this computer and goes to the server at the next Send/Receive."));
         // What the server last said, when it said no for now (it is tried again): a line of its
         // own, wrapped, so a long one never hides "Not sent yet".
-        let why = one_line(&change.error, 300);
+        let why = pending.map(|change| one_line(&change.error, 300)).unwrap_or_default();
         if !why.is_empty() {
             let t = Tokens::get(ui.ctx());
             ui.horizontal(|ui| {

@@ -111,8 +111,10 @@ fn a_server_that_always_answers_too_heavy_costs_one_problem_and_no_loop() {
     let asks = standin.state().requests.iter().filter(|r| r.operation == "SyncFolderItems").count();
     // (200, 100, 50, 25, 12, 6, 3, 2, 1: down to the floor; no folder is asked beyond it.)
     assert!((9..=30).contains(&asks), "the page shrinks to the floor and stops there: {asks} asks");
-    let problems: Vec<&String> = pieces.iter().flat_map(|p| &p.errors).collect();
-    assert_eq!(problems.len(), 1, "one problem said, as ever: {problems:?}");
+    // (The folder too heavy even alone is left unread and named by its server id — the engine says
+    // it as the owner knows it, not as a line of the server's words. One folder, and no loop.)
+    let unread: Vec<&str> = pieces.iter().flat_map(|p| &p.unread).map(|u| u.folder.as_str()).collect();
+    assert_eq!(unread.len(), 1, "one folder left unread, as ever: {unread:?}");
 }
 
 #[test]

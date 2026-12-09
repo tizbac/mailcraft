@@ -45,9 +45,13 @@ const REFUSED_FOR: f64 = 4.0 * 3_600_000.0;
 /// What the host is to do: ask the server of one account, with these passwords (by origin).
 pub struct DavJob {
     pub ask: DavAsk,
+    /// The account these servers belong to (its address books are read and changed with it too).
+    pub account: mailcraft_model::Account,
     /// The passwords the account has for its origins, which the host sends only in answer to that
     /// origin's own challenge.
     pub passwords: HashMap<String, String>,
+    /// The contacts made, changed or deleted here, to tell the server before reading it again.
+    pub contacts: Option<mailcraft_model::remote::ContactsUpload>,
 }
 
 /// Shows nothing of the asking and no password.
@@ -58,9 +62,13 @@ impl std::fmt::Debug for DavJob {
 }
 
 /// What the host read.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct DavDone {
     pub download: DavDownload,
+    /// The account's address books, when it has any.
+    pub contacts: Option<mailcraft_model::ContactRead>,
+    /// What the server made of the contacts made, changed or deleted here.
+    pub uploaded: Option<mailcraft_model::remote::ContactsUploaded>,
 }
 
 /// What the window remembers of the job.
@@ -69,6 +77,12 @@ pub(crate) struct DavSync {
     opening: u64,
     /// The job in flight: its account, and the answer to come.
     job: Option<(Id, Receiver<DavDone>)>,
+    /// Whether the job in flight was asked for by the owner for a meeting in the mail
+    /// ([`MailApp::dav_ask_now`]): the reading pane says it is looking for that meeting.
+    job_around: bool,
+    /// The account whose calendar the owner asked for now, while the job waits for the store's
+    /// read of a password to come back: the next job is asked for it, not for the next in turn.
+    ask_now: Option<Id>,
     /// When the next job may start (milliseconds), whichever account it is for.
     pub(crate) next: f64,
     /// For each account: jobs in a row that came to trouble, and when it may be asked again
@@ -132,6 +146,12 @@ impl MailApp {
 }
 
 impl DavSync {
+    /// Whether the job in flight (or one waiting for a remembered password) was asked for by the
+    /// owner for a meeting in the mail: the reading pane says it is looking for that meeting.
+    pub(crate) fn around_busy(&self) -> bool {
+        self.ask_now.is_some() || (self.job.is_some() && self.job_around)
+    }
+
     /// A keyed hash of the passwords a job was given (by origin) and the settings it was asked
     /// under: what is kept of a refusal, instead of the passwords.
     fn mark(&self, identity: &str, passwords: &HashMap<String, (String, bool)>) -> u64 {
@@ -201,9 +221,62 @@ impl MailApp {
         true
     }
 
+    /// Ask the calendar server of `account` for its calendars now, as the job of [`dav_tick`] does
+    /// when it is next due: for a meeting that should be on the calendar and hasn't come down (an
+    /// invitation in the mail that is to be answered, [`crate::reading`]). The job sends what was
+    /// changed here first, as every job of it does. Why not, when it can't be asked now.
+    pub(crate) fn dav_ask_now(&mut self, account: Id) -> Result<(), String> {
+        if !self.session.dav_enabled || self.services.dav.is_none() {
+            return Err(tl!("This build can't reach the account's calendar.").to_string());
+        }
+        let Some(a) = self.session.mailbox.account(account) else {
+            return Err(tl!("This account isn't in this mailbox.").to_string());
+        };
+        if !a.dav.as_ref().is_some_and(|d| !d.calendar_homes.is_empty()) {
+            return Err(tl!("This account has no calendar on a server.").to_string());
+        }
+        if self.offline() {
+            return Err(crate::send_receive::said());
+        }
+        if self.unconfirmed {
+            return Err(tl!("Confirm this mailbox's servers first.").to_string());
+        }
+        if self.data_removed || self.opening.is_some() {
+            return Err(tl!("The calendar can't be asked right now.").to_string());
+        }
+        if self.dav.job.is_some() {
+            return Err(tl!("The calendar is being updated already.").to_string());
+        }
+        let now = now_ms();
+        // The account's server is left alone for a while after trouble, or after refusing the
+        // passwords it was given: an ask now is no reason to try again at once.
+        if self.dav.trouble.get(&account).is_some_and(|(_, next)| now < *next) {
+            return Err(tl!("The server couldn't be reached. MailCraft tries again later.").to_string());
+        }
+        if let Some((refused, at)) = self.dav.refused.get(&account).copied() {
+            let current = self.dav.mark(&self.dav_identity(account), &self.dav_passwords_of(account));
+            if now < at + REFUSED_FOR && current == refused {
+                return Err(tl!("The server wouldn't sign in.").to_string());
+            }
+            self.dav.refused.remove(&account);
+        }
+        // The next job is this account's, at once: a remembered password may first have to come
+        // from the store, and the job then follows it ([`dav_tick`]).
+        self.dav.ask_now = Some(account);
+        self.dav.next = 0.0;
+        self.dav_tick();
+        // (A job started, or the store's read is on its way and the job follows it.)
+        if self.dav.job.as_ref().is_some_and(|(started, _)| *started == account) || self.dav.ask_now == Some(account) {
+            Ok(())
+        } else {
+            Err(tl!("The calendar server can't be asked right now.").to_string())
+        }
+    }
+
     /// Once a frame: take in a job that came back, and start the next when it is due.
     pub(crate) fn dav_tick(&mut self) {
         if !self.session.dav_enabled {
+            self.dav.ask_now = None;
             return;
         }
         let opening = self.session.openings();
@@ -223,29 +296,33 @@ impl MailApp {
             let done = match receive.try_recv() {
                 Ok(done) => done,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    DavDone { download: DavDownload { account, problem: DavProblem::Unreachable, ..Default::default() } }
-                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => DavDone {
+                    download: DavDownload { account, problem: DavProblem::Unreachable, ..Default::default() },
+                    contacts: None,
+                    uploaded: None,
+                },
             };
             self.dav.job = None;
+            self.dav.job_around = false;
             self.take_in_dav(done);
             return;
         }
         let now = now_ms();
+        // (An ask for a meeting that can't start now is dropped: the reading pane asks again.)
+        let asked_now = self.dav.ask_now.take();
         // (While the credential store's read is out, a password it holds isn't here yet: a job
         // now would end in `NeedsPassword` for nothing and tell the owner so. It waits.)
-        if now < self.dav.next
-            || self.secret_read.is_some()
-            || self.data_removed
-            || self.unconfirmed
-            || self.opening.is_some()
-            || self.offline()
-            || self.services.dav.is_none()
-        {
+        if now < self.dav.next || self.data_removed || self.unconfirmed || self.opening.is_some() || self.offline() || self.services.dav.is_none() {
+            return;
+        }
+        // (An ask waits for a password the store may have, or the mailbox's own read of it.)
+        if self.secret_read.is_some() {
+            self.dav.ask_now = asked_now;
             return;
         }
         // (A password of their own that the store may have is read first, off the window's thread.)
         if self.dav_secrets_first() {
+            self.dav.ask_now = asked_now;
             return;
         }
         self.dav.next = now + EVERY;
@@ -267,7 +344,7 @@ impl MailApp {
                 }
             }
         }
-        let Ok(asked) = self.session.run("sync.davRequest", &json!({"skip": skip})) else { return };
+        let Ok(asked) = self.session.run("sync.davRequest", &json!({"account": asked_now, "skip": skip})) else { return };
         let Some(ask) = asked.get("ask").and_then(|a| serde_json::from_value::<DavAsk>(a.clone()).ok()) else { return };
         let account = ask.account;
         let sent = self.dav_passwords_of(account);
@@ -276,8 +353,11 @@ impl MailApp {
         self.dav.sent = sent;
         self.dav.sent_under = ask.server.clone();
         self.dav.sent_own = self.session.mailbox.account(account).is_some_and(|a| a.dav_own_password());
-        let receive = start(DavJob { ask, passwords });
+        let Some(account_now) = self.session.mailbox.account(account).cloned() else { return };
+        let contacts = mailcraft_engine::cmd::remote::book_contact_upload(&self.session, account).filter(|changes| !changes.is_empty());
+        let receive = start(DavJob { ask, account: account_now, passwords, contacts });
         self.dav.job = Some((account, receive));
+        self.dav.job_around = asked_now == Some(account);
     }
 
     /// What each origin of the account's homes would be given now, and whether it is the mail password.
@@ -299,7 +379,7 @@ impl MailApp {
     }
 
     fn take_in_dav(&mut self, done: DavDone) {
-        let download = done.download;
+        let DavDone { download, contacts, uploaded } = done;
         let (account, mut problem, mut signed_in) = (download.account, download.problem, download.signed_in.clone());
         let sent = std::mem::take(&mut self.dav.sent);
         let sent_under = std::mem::take(&mut self.dav.sent_under);
@@ -332,6 +412,48 @@ impl MailApp {
                 Value::Null
             }
         };
+        // The address books: what the server made of the contacts made, changed or deleted here
+        // first, then its own copies of them.
+        if let Some(uploaded) = uploaded
+            && let Err(e) = mailcraft_engine::cmd::remote::apply_book_contact_outcomes(&mut self.session, &uploaded)
+        {
+            log::warn!("what an address book server made of the changes couldn't be taken in: {e}");
+            if matches!(problem, DavProblem::None | DavProblem::Limits) {
+                problem = DavProblem::ServerErrors;
+            }
+        }
+        if let Some(read) = contacts {
+            if let Err(e) = mailcraft_engine::cmd::remote::apply_book_contacts(&mut self.session, &read.download) {
+                log::warn!("an address book read couldn't be taken in: {e}");
+                if matches!(problem, DavProblem::None | DavProblem::Limits) {
+                    problem = DavProblem::ServerErrors;
+                }
+            } else if problem == DavProblem::None {
+                problem = read.problem;
+            }
+        }
+        // New events the server wouldn't take are kept on this computer (D6): the owner is told.
+        let refused: Vec<&str> =
+            applied.get("refused").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if let Some(first) = refused.first() {
+            let text = tln!(
+                refused.len(),
+                "The calendar server didn't take \"{title}\": it is kept in a calendar on this computer.",
+                "The calendar server didn't take {n} new events: they are kept in a calendar on this computer."
+            );
+            self.status(crate::i18n::fmt(&text, &[("title", first)]));
+        }
+        // Events deleted here that the server kept (changed there since, or refused): they come
+        // back with the next read, and the owner is told why.
+        let kept: Vec<&str> = applied.get("kept").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        if let Some(first) = kept.first() {
+            let text = tln!(
+                kept.len(),
+                "The calendar server kept \"{title}\": it was changed there, or can't be deleted from here. It is shown again.",
+                "The calendar server kept {n} events: they were changed there, or can't be deleted from here. They are shown again."
+            );
+            self.status(crate::i18n::fmt(&text, &[("title", first)]));
+        }
         // A password the server took is held for the session (the one that was sent, not what
         // would be found now), and remembered when the owner lets it be, unless it is the mail
         // password: that one is looked up at every job, by the rule as it stands.

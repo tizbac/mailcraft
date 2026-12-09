@@ -1024,6 +1024,37 @@ pub struct Doc<'a> {
     pub plain: bool,
 }
 
+/// The format Save Message As writes by default: an Internet message (`.eml`) or an Outlook
+/// message (`.msg`); the owner chooses in File › Options (`saveMessageFormat`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveMessageFormat {
+    /// One Internet message, as it came or as its parts are written.
+    #[default]
+    Eml,
+    /// An Outlook `.msg` file ([MS-OXMSG]).
+    Msg,
+}
+
+impl SaveMessageFormat {
+    /// The extension the file takes.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Eml => "eml",
+            Self::Msg => "msg",
+        }
+    }
+
+    /// The format an option's word names, `None` for a word that isn't one.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "eml" | "msg822" => Some(Self::Eml),
+            "msg" => Some(Self::Msg),
+            _ => None,
+        }
+    }
+}
+
 /// Preferences the engine acts on (File › Options); the front end saves them between runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1053,6 +1084,24 @@ pub struct Prefs {
     /// marked at once whatever this says.
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub read_delay: u32,
+    /// A copy of a message that is sent is kept in Sent Items (`file.options` `sentCopy`). On
+    /// unless the owner turns it off; a server that files its own copy (Microsoft Graph, JMAP)
+    /// cannot be told yet, so its copy stays.
+    #[serde(default = "yes", skip_serializing_if = "is_false")]
+    pub sent_copy: bool,
+    /// A copy of a message that is sent is kept in Sent Items marked unread (`file.options`
+    /// `sentUnread`). Off: it is marked read, as Outlook does. Local accounts and every account
+    /// whose server MailCraft files the copy with (IMAP's APPEND, Exchange's `CreateItem`) are
+    /// told at once; a server that files its own copy (Microsoft Graph, JMAP) has it set read
+    /// when that copy comes down, and the change goes up with the next run.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sent_unread: bool,
+    /// The folder that keeps the sent copy of mail from an address (`file.options`
+    /// `sentFolders`): the address it is sent from (lower case) and the folder's id here. An
+    /// address that isn't named keeps the account's own Sent Items. Read through
+    /// [`Prefs::sent_folder`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent_folder_for: BTreeMap<String, Id>,
     /// Reminder a new appointment gets, in minutes before it starts.
     pub default_reminder: Option<u32>,
     /// Put the original message under a reply.
@@ -1147,6 +1196,44 @@ pub struct Prefs {
     /// through [`Prefs::undo_send`], which keeps it to what the choice offers.
     #[serde(skip_serializing_if = "is_zero_u8")]
     pub undo_send_secs: u8,
+    /// Most bytes of one imported file (`.eml`, `.mbox`), in mebibytes (`file.import`). Read
+    /// through [`Prefs::import_file_bytes`], which keeps it in range whatever the settings file
+    /// says. A mail file is read whole before it is parsed, so this is memory too.
+    pub import_max_file_mb: u64,
+    /// Most messages one imported mbox file brings in (`file.import`); the rest are left and the
+    /// answer says `stoppedAfter`. Read through [`Prefs::import_max_messages`].
+    pub import_max_messages: u64,
+    /// Most bytes of all the files of one folder import, in mebibytes
+    /// (`file.importFolderTree`). Read through [`Prefs::import_tree_bytes`].
+    pub import_tree_max_mb: u64,
+    /// Most messages one folder import brings in (`file.importFolderTree`). Read through
+    /// [`Prefs::import_tree_messages`].
+    pub import_tree_max_messages: u64,
+    /// What File › Save As writes by default, an `.eml` or an Outlook `.msg` (`file.options`).
+    #[serde(default)]
+    pub save_message_format: SaveMessageFormat,
+    /// A change made here whose server's copy changed too (a calendar or contacts server told
+    /// the change was made on a version it no longer has): ask the owner which copy to keep (the
+    /// default, `ask`), or keep both (`keepBoth`: the server's, and what was changed here as a
+    /// copy). Never the server's silently, and never over it.
+    pub dav_conflicts: DavConflicts,
+}
+
+/// What a change made here does when its server's copy changed too ([`Prefs::dav_conflicts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DavConflicts {
+    /// Hold the change, and ask the owner which copy to keep (`sync.davConflicts`,
+    /// `sync.davResolve`).
+    #[default]
+    Ask,
+    /// Keep both: the server's copy is read, and what was changed here is kept as a copy of its
+    /// own, made on the server as a new item.
+    KeepBoth,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The longest wait File › Options takes before a message in the reading pane is marked read, in
@@ -1167,6 +1254,9 @@ impl Default for Prefs {
             mark_read_on_open: true,
             after_removal: AfterRemoval::Below,
             read_delay: 0,
+            sent_copy: true,
+            sent_unread: false,
+            sent_folder_for: BTreeMap::new(),
             default_reminder: Some(15),
             quote_on_reply: true,
             auto_lists: true,
@@ -1195,6 +1285,12 @@ impl Default for Prefs {
             collapsed_groups: BTreeMap::new(),
             older_by_month: false,
             undo_send_secs: 0,
+            import_max_file_mb: Prefs::IMPORT_FILE_MB_DEFAULT,
+            import_max_messages: Prefs::IMPORT_MESSAGES_DEFAULT,
+            import_tree_max_mb: Prefs::IMPORT_TREE_MB_DEFAULT,
+            import_tree_max_messages: Prefs::IMPORT_TREE_MESSAGES_DEFAULT,
+            save_message_format: SaveMessageFormat::Eml,
+            dav_conflicts: DavConflicts::Ask,
         }
     }
 }
@@ -1205,6 +1301,13 @@ impl Prefs {
     pub const UNDO_SEND_CHOICES: [u8; 8] = [0, 5, 10, 15, 20, 30, 60, 120];
     /// The longest wait offered.
     pub const UNDO_SEND_MOST: u8 = 120;
+
+    /// The folder that keeps the sent copy of mail from `address`, when the owner chose one
+    /// (`sentFolders`); `None` for the account's own Sent Items.
+    pub fn sent_folder(&self, address: &str) -> Option<Id> {
+        let address = address.trim().to_lowercase();
+        (!address.is_empty()).then(|| self.sent_folder_for.get(&address).copied()).flatten()
+    }
 
     /// The seconds to wait before a message goes, 0 for none (a settings file may say anything:
     /// a value the choice doesn't offer is read as the next one up, never more than the most).
@@ -1286,6 +1389,43 @@ impl Prefs {
             total += groups.len();
         }
         self.collapsed_groups.retain(|_, groups| !groups.is_empty());
+    }
+
+    /// The defaults of the import limits, and the ranges a settings file is kept in: a file is
+    /// read whole, so a limit past these is a machine's memory gone.
+    pub const IMPORT_FILE_MB_DEFAULT: u64 = 512;
+    pub const IMPORT_FILE_MB_MIN: u64 = 1;
+    pub const IMPORT_FILE_MB_MAX: u64 = 16 * 1024;
+    pub const IMPORT_MESSAGES_DEFAULT: u64 = 200_000;
+    pub const IMPORT_MESSAGES_MIN: u64 = 1;
+    pub const IMPORT_MESSAGES_MAX: u64 = 10_000_000;
+    pub const IMPORT_TREE_MB_DEFAULT: u64 = 4 * 1024;
+    pub const IMPORT_TREE_MB_MIN: u64 = 1;
+    pub const IMPORT_TREE_MB_MAX: u64 = 64 * 1024;
+    pub const IMPORT_TREE_MESSAGES_DEFAULT: u64 = 500_000;
+    pub const IMPORT_TREE_MESSAGES_MIN: u64 = 1;
+    pub const IMPORT_TREE_MESSAGES_MAX: u64 = 10_000_000;
+
+    /// The most bytes one imported file may have, in range (a settings file may say anything).
+    pub fn import_file_bytes(&self) -> u64 {
+        self.import_max_file_mb.clamp(Self::IMPORT_FILE_MB_MIN, Self::IMPORT_FILE_MB_MAX).saturating_mul(1 << 20)
+    }
+
+    /// The most messages one imported mbox file takes, in range.
+    pub fn import_max_messages(&self) -> usize {
+        usize::try_from(self.import_max_messages.clamp(Self::IMPORT_MESSAGES_MIN, Self::IMPORT_MESSAGES_MAX)).unwrap_or(usize::MAX)
+    }
+
+    /// The most bytes of all the files of one folder import, in range, and never less than one
+    /// file's own limit.
+    pub fn import_tree_bytes(&self) -> u64 {
+        let mb = self.import_tree_max_mb.clamp(Self::IMPORT_TREE_MB_MIN, Self::IMPORT_TREE_MB_MAX);
+        mb.max(self.import_max_file_mb.clamp(Self::IMPORT_FILE_MB_MIN, Self::IMPORT_FILE_MB_MAX)).saturating_mul(1 << 20)
+    }
+
+    /// The most messages one folder import takes, in range.
+    pub fn import_tree_messages(&self) -> usize {
+        usize::try_from(self.import_tree_max_messages.clamp(Self::IMPORT_TREE_MESSAGES_MIN, Self::IMPORT_TREE_MESSAGES_MAX)).unwrap_or(usize::MAX)
     }
 
     /// The zoom of the message being read, in percent, in range (a settings file may say anything).
@@ -1385,6 +1525,30 @@ pub(crate) struct Undo {
     mail: bool,
 }
 
+/// Which text the owner edits ([`Session::doc`]): the signature open, the message being written,
+/// or nothing. A [`TableEdit`] belongs to the one it was made in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TableDoc {
+    #[default]
+    None,
+    Compose(u64),
+    Signature,
+}
+
+/// Where the owner is typing inside a table: the table's place in the text, the cell, and the
+/// character in the cell (its lines' `\n` counted). Not kept between runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TableEdit {
+    pub doc: TableDoc,
+    pub from: usize,
+    pub row: usize,
+    pub cell: usize,
+    /// The caret: the character after what is selected.
+    pub at: usize,
+    /// The other end of the selection; the same as `at` when nothing is selected.
+    pub anchor: usize,
+}
+
 pub struct Session {
     /// Trusted host settings only, never loaded from a mailbox or exposed as command parameters.
     /// Called afresh when a message chooses its account's default signature.
@@ -1456,10 +1620,18 @@ pub struct Session {
     /// as new as the first (#566). Let go of with the run's last piece (an Inbox pass's: its own),
     /// a run that ends without it ([`Session::end_run_unfinished`]), an undo, or another mailbox.
     pub(crate) run_had: std::collections::HashMap<Id, std::collections::HashSet<String>>,
+    /// Where the owner is typing inside a table, when they are ([`TableEdit`]). Never saved.
+    pub(crate) table_edit: Option<TableEdit>,
+    /// The style chosen for what is typed next in the cell being edited, with nothing selected;
+    /// let go of when the cell or the selection changes.
+    pub(crate) table_pending: Option<mailcraft_model::rich::Style>,
     /// Messages of Microsoft and JMAP accounts the server wouldn't give whole this session (or, for
     /// JMAP, said it no longer has), by account and server id: the background passes them over
     /// (opening one still asks). Never saved.
     pub(crate) graph_unfetchable: std::collections::HashSet<(Id, String)>,
+    /// Why each of those couldn't be had, in safe words (a server code or a kind, never its text),
+    /// by account and server id: what the reading pane says. Never saved.
+    pub(crate) fetch_failed: std::collections::HashMap<(Id, String), String>,
     /// Messages fetched whole this session although they are outside their account's mail to
     /// keep offline (the owner opened, answered or saved one, #143): kept in full until the
     /// mailbox is opened again, then back to their headers and preview. Never saved.
@@ -1665,9 +1837,9 @@ pub struct Session {
     /// is disabled, the window offers nothing, and no move is put in a request for Gmail's API.
     /// Never saved.
     pub gmail_category_moves: bool,
-    /// Whether calendar and contacts servers (CalDAV and CardDAV, #209) are switched on: the host
-    /// reads `MAILCRAFT_DAV=1` and sets it; off, their commands are disabled and the window offers
-    /// nothing. Ships off until the feature is ready. Never saved.
+    /// Whether calendar and contacts servers (CalDAV and CardDAV, #209) are switched on: the
+    /// desktop and Android apps keep them on; a session can put them off (the tests do). Off,
+    /// their commands are disabled and the window offers nothing. Never saved.
     pub dav_enabled: bool,
     /// When each account's calendar server was last asked which calendars it has (Unix seconds):
     /// the homes are listed again after an hour ([`crate::cmd::dav_sync`]). Never saved.
@@ -1685,6 +1857,17 @@ pub struct Session {
     /// asked for before (`DavAsk::generation`) is not taken in, even when the settings are the
     /// same again. Never saved, and never cleared: it only goes up.
     pub dav_generation: std::collections::HashMap<Id, u64>,
+    /// Each event a calendar server was last asked to make or change, as it was sent (#209 D6):
+    /// one changed again while the request was out goes up again once the answer comes. Never
+    /// saved: a request out when the program ends brings no answer.
+    pub dav_sent: std::collections::HashMap<Id, mailcraft_model::Event>,
+    /// Changes made here whose server's copy changed too: never sent over the server's, and kept
+    /// until the owner says which copy to keep (`sync.davConflicts`, `sync.davResolve`). Never
+    /// saved: after a restart the change is asked again and held again.
+    pub dav_conflicts: BTreeMap<Id, crate::cmd::dav_sync::HeldConflict>,
+    /// Changes made here to contacts whose server's copy changed too, by the resource the server
+    /// names ([`sync.davConflicts`](crate::cmd::dav_sync)). Never saved, as the events' are.
+    pub dav_contact_conflicts: BTreeMap<String, crate::cmd::dav_sync::HeldConflict>,
     /// The width and theme each message was last read at in each place (the reading pane, a window
     /// of its own), whether its text part was shown instead of its HTML, and when it was last said
     /// ([`Session::read_at`]): a reply or forward quotes it as it was read where it was asked for,
@@ -1860,7 +2043,10 @@ impl Session {
             ews_run_cut: Default::default(),
             ews_run_read: Default::default(),
             run_had: Default::default(),
+            table_edit: None,
+            table_pending: None,
             graph_unfetchable: Default::default(),
+            fetch_failed: Default::default(),
             kept_for_now: Default::default(),
             openings: 0,
             restored: 0,
@@ -1933,6 +2119,9 @@ impl Session {
             dav_asked: Default::default(),
             dav_seen: Default::default(),
             dav_generation: Default::default(),
+            dav_sent: Default::default(),
+            dav_conflicts: BTreeMap::new(),
+            dav_contact_conflicts: BTreeMap::new(),
             read_at: HashMap::new(),
             drawn_checked: HashSet::new(),
             read_count: 0,
@@ -2188,6 +2377,96 @@ impl Session {
             (None, Some(c)) => Some(Doc { plain: c.format == BodyFormat::Plain, body: &mut c.body, dirty: &mut c.dirty }),
             (None, None) => None,
         }
+    }
+
+    /// The text the editing commands act on ([`Session::doc`]).
+    fn table_doc(&self) -> TableDoc {
+        match (&self.signature_edit, &self.compose) {
+            (Some(_), _) => TableDoc::Signature,
+            (None, Some(c)) => TableDoc::Compose(c.id),
+            (None, None) => TableDoc::None,
+        }
+    }
+
+    /// Where the owner is typing inside a table in the text they are editing, as (the table's
+    /// place in it, the row, the cell's place in it, the character in the cell), when they are
+    /// and it is still there. The window draws its caret there.
+    pub fn table_edit(&self) -> Option<(usize, usize, usize, usize)> {
+        let edit = self.table_edit?;
+        if edit.doc != self.table_doc() {
+            return None;
+        }
+        let length = self.doc()?.0.text().table_at(edit.from)?.cell_len(edit.row, edit.cell)?;
+        Some((edit.from, edit.row, edit.cell, edit.at.min(length)))
+    }
+
+    /// Whether a table cell was being typed in before the text being edited changed (another
+    /// message, or a signature): its caret is not this text's.
+    pub fn table_edit_stale(&self) -> bool {
+        self.table_edit.is_some_and(|edit| edit.doc != self.table_doc())
+    }
+
+    /// The cell the owner types in, when it is in the text being edited now (a table edit from
+    /// another message, or a signature, is let go of).
+    pub(crate) fn table_edit_now(&mut self) -> Option<TableEdit> {
+        if self.table_edit_stale() {
+            self.table_edit = None;
+        }
+        self.table_edit
+    }
+
+    /// Put the owner's typing in the cell at `row`, `cell` (the character `at`, clamped to what it
+    /// holds) of the table at `from`; `None` when there is no such cell there.
+    pub(crate) fn set_table_edit(&mut self, from: usize, row: usize, cell: usize, at: usize) -> Option<TableEdit> {
+        let length = self.doc()?.0.text().table_at(from)?.cell_len(row, cell)?;
+        let at = at.min(length);
+        let edit = TableEdit { doc: self.table_doc(), from, row, cell, at, anchor: at };
+        self.table_edit = Some(edit);
+        self.table_pending = None;
+        Some(edit)
+    }
+
+    /// Put the selection of the cell at `row`, `cell` between `anchor` and `head` (both clamped to
+    /// what it holds), for `table.cellSelect`; `None` when there is no such cell there.
+    pub(crate) fn set_table_selection(&mut self, from: usize, row: usize, cell: usize, anchor: usize, head: usize) -> Option<TableEdit> {
+        let length = self.doc()?.0.text().table_at(from)?.cell_len(row, cell)?;
+        let edit = TableEdit { doc: self.table_doc(), from, row, cell, at: head.min(length), anchor: anchor.min(length) };
+        self.table_edit = Some(edit);
+        self.table_pending = None;
+        Some(edit)
+    }
+
+    /// The characters selected in the cell being edited, as `[from, to)` in the text's order;
+    /// the same when nothing is selected.
+    pub(crate) fn table_selected(&self, edit: TableEdit) -> (usize, usize) {
+        (edit.anchor.min(edit.at), edit.anchor.max(edit.at))
+    }
+
+    /// The characters selected in the cell being edited, as (the table's place in the text, the
+    /// row, the cell, from, to), in the text's order; `None` when nothing is selected (or the
+    /// cell is gone).
+    pub fn table_selection(&self) -> Option<(usize, usize, usize, usize, usize)> {
+        let edit = self.table_edit?;
+        if edit.doc != self.table_doc() {
+            return None;
+        }
+        let length = self.doc()?.0.text().table_at(edit.from)?.cell_len(edit.row, edit.cell)?;
+        let (lo, hi) = self.table_selected(edit);
+        let (lo, hi) = (lo.min(length), hi.min(length));
+        (lo != hi).then_some((edit.from, edit.row, edit.cell, lo, hi))
+    }
+
+    /// The style of the characters selected in the cell being edited (or the style the next typed
+    /// character would have, when nothing is), each in order; `None` when no cell is being edited.
+    pub fn table_styles(&self) -> Option<Vec<mailcraft_model::rich::Style>> {
+        let edit = self.table_edit.filter(|edit| edit.doc == self.table_doc())?;
+        let table = self.doc()?.0.text().table_at(edit.from)?;
+        let (lo, hi) = self.table_selected(edit);
+        if lo == hi {
+            let style = self.table_pending.clone().or_else(|| table.cell_style_at(edit.row, edit.cell, edit.at))?;
+            return Some(vec![style]);
+        }
+        table.cell_styles(edit.row, edit.cell, lo, hi)
     }
 
     /// The message the reading pane shows.
@@ -4424,6 +4703,7 @@ impl Session {
         self.dav_listed.clear();
         self.dav_asked.clear();
         self.dav_seen.clear();
+        self.dav_sent.clear();
         // The background fetch's waits and offline flag were the old mailbox's.
         self.driver.fetch.forget();
         self.openings = self.openings.wrapping_add(1);
@@ -5198,6 +5478,20 @@ impl Session {
     /// Whether a command is running: one it runs itself is run inside it.
     pub(crate) fn in_command(&self) -> bool {
         self.swaps.is_some()
+    }
+
+    /// Whether a fetch for `m` couldn't bring it this session ([`Session::graph_unfetchable`]):
+    /// the background passes it over, and opening it asks the server again. Says why the reading
+    /// pane's message is still only its beginning.
+    pub fn unfetchable(&self, m: &Message) -> bool {
+        m.server.as_ref().is_some_and(|s| self.graph_unfetchable.contains(&(m.account, s.id.clone())))
+    }
+
+    /// Why a fetch couldn't bring `m` this session, in safe words: a server code or a kind, never
+    /// text the server wrote. `None` for one that wasn't tried.
+    pub fn fetch_failure(&self, m: &Message) -> Option<&str> {
+        let server = m.server.as_ref()?;
+        self.fetch_failed.get(&(m.account, server.id.clone())).map(String::as_str)
     }
 
     /// Whether a command exists and is enabled now.

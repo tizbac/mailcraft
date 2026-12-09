@@ -52,15 +52,22 @@ use super::{
     MessageChangeDone, PlaceDone, PlaceUp, ReadState, SendDone, SendUp, ThreadOf, Timings, is_false,
 };
 use crate::Id;
-use crate::contact_sync::{ContactsUpload, ContactsUploaded};
-use crate::remote::{CalendarsDownload, ContactsDownload, EventsUpload, EventsUploaded};
+use crate::remote::{CalendarsDownload, ContactsDownload, ContactsUpload, ContactsUploaded, EventsUpload, EventsUploaded};
+use crate::remote_tasks::{TasksDownload, TasksUpload, TasksUploaded};
 
 /// Longest server id of a folder or an item, in bytes ([`crate::AccountKind::Exchange`]'s ids hold
 /// an id and a change key in one opaque string).
 pub const MAX_EWS_ID: usize = 1024;
 
-/// Most messages one page of an answer holds.
-pub const MAX_EWS_PAGE_MESSAGES: usize = 2000;
+/// A hard guard on the messages one page of an answer may hold, for a broken host: not a page
+/// size. Whatever a server sends within one answer is applied, however many changes it is (the
+/// answer itself is held to the request's size), so this is far above anything a 16 MiB answer
+/// could carry and is never reached by a working host.
+pub const MAX_EWS_PAGE_MESSAGES: usize = 1_000_000;
+
+/// A hard guard on the read-state changes one page may hold, for a broken host: not a page size.
+/// A server working through a long list of them gives many at once, and every one is applied.
+pub const MAX_EWS_PAGE_READ: usize = 1_000_000;
 
 /// Most pages one piece of an answer holds.
 pub const MAX_EWS_PAGES: usize = 10_000;
@@ -71,6 +78,10 @@ pub const MAX_EWS_ERROR: usize = 1000;
 
 /// Most folders whose sync state a request or an answer carries.
 pub const MAX_EWS_STATES: usize = 10_000;
+
+/// Longest response code kept of a folder that couldn't be read: a short schema identifier, never
+/// a server's words.
+pub const MAX_EWS_CODE: usize = 64;
 
 /// Longest sync state, in bytes, that is kept or handed back. The server's own grow with the
 /// folder (a compressed record of the items it has told of, some tens of kilobytes for a large
@@ -117,10 +128,36 @@ pub struct EwsFolderState {
     pub state: String,
 }
 
-/// Where an Exchange server run reads its calendar and address books ([`EwsMailRequest::directory`]).
+/// Another mailbox whose calendar or address book an Exchange server account reads with its own
+/// sign-in (a person's calendar opened by address, an address book opened by address, or a
+/// shared mailbox's): what the owner asked for, and which of its folders are read.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EwsSharedMailbox {
+    /// The mailbox's address.
+    pub address: String,
+    /// Read its calendars.
+    #[serde(skip_serializing_if = "is_false")]
+    pub calendar: bool,
+    /// Read its address books.
+    #[serde(skip_serializing_if = "is_false")]
+    pub contacts: bool,
+    /// It is a shared mailbox open here as an account of its own: its tasks are read too.
+    #[serde(skip_serializing_if = "is_false")]
+    pub tasks: bool,
+}
+
+impl std::fmt::Debug for EwsSharedMailbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EwsSharedMailbox").field("calendar", &self.calendar).field("contacts", &self.contacts).field("tasks", &self.tasks).finish()
+    }
+}
+
+/// Where an Exchange server run reads its calendar, contacts and to-dos
+/// ([`EwsMailRequest::directory`]).
 ///
-/// The calendar is read for a stretch of time; the contacts are read whole. What was changed here
-/// goes up first, as mail does, and what the server says of each change comes back in
+/// The calendar is read for a stretch of time; the contacts and to-dos are read whole. What was
+/// changed here goes up first, as mail does, and what the server says of each change comes back in
 /// [`EwsDirectoryResult`].
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -148,12 +185,15 @@ pub struct EwsDirectoryRequest {
     /// doesn't bring is asked about by name, and goes here when the server has no such item.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub series: Vec<crate::remote::CalendarAsk>,
-    /// Read the account's calendars: their lists and the events in the stretch.
+    /// Read the account's calendars and address books (their lists, and what is in them).
     #[serde(skip_serializing_if = "is_false")]
     pub calendars: bool,
-    /// Read the account's address books: every contacts folder and the contacts in it, whole.
+    /// Read the account's address books and their contacts.
     #[serde(skip_serializing_if = "is_false")]
     pub contacts: bool,
+    /// Read the account's to-do lists and their to-dos.
+    #[serde(skip_serializing_if = "is_false")]
+    pub tasks: bool,
     /// The stretch of the calendar to read (Unix seconds, UTC): from, and up to.
     #[serde(skip_serializing_if = "is_zero")]
     pub from: i64,
@@ -162,9 +202,15 @@ pub struct EwsDirectoryRequest {
     /// The calendar changes made here, first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<EventsUpload>,
+    /// Other mailboxes whose calendar or address book is read with the same sign-in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<EwsSharedMailbox>,
     /// The contact changes made here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_changes: Option<ContactsUpload>,
+    /// The to-do changes made here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_changes: Option<TasksUpload>,
     /// Nobody is waiting: it gets the share of requests background work has.
     #[serde(skip_serializing_if = "is_false")]
     pub background: bool,
@@ -197,24 +243,27 @@ pub struct EwsDirectoryResult {
     /// The events of each calendar read: the main one (no calendar name), then the others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<crate::remote::EventsDownload>,
-    /// The contacts of each contacts folder read: one list per folder, each saying what it is
-    /// and whose it is ([`crate::remote::ContactsDownload::folder`]); empty when not read.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub contacts: Vec<ContactsDownload>,
-    /// The account's address books as the server listed them, whole: set when the folder listing
-    /// was complete, naming every book by its id (empty id: the main one). A book the mailbox
-    /// keeps that isn't here is gone from the server; empty when the folders weren't listed whole.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub contact_listed: Vec<crate::sync::JmapContactPlace>,
+    /// The contacts and the address books, when read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<ContactsDownload>,
+    /// The to-dos, when read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<TasksDownload>,
     /// What became of the calendar changes sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uploaded: Option<EventsUploaded>,
     /// What became of the contact changes sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contacts_uploaded: Option<ContactsUploaded>,
+    /// What became of the to-do changes sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tasks_uploaded: Option<TasksUploaded>,
     /// Problems worth telling the owner; empty when all went well.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// The server's answer that couldn't be used, for the owner to look at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bad_answer: Option<Box<BadAnswer>>,
     /// The server said it was busy and to stay away this many seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub busy_for: Option<u32>,
@@ -241,6 +290,9 @@ impl EwsDirectoryResult {
         if self.errors.len() > MAX_EWS_ERRORS || self.errors.iter().any(|e| e.chars().take(MAX_EWS_ERROR + 1).count() > MAX_EWS_ERROR) {
             return Err("has a problem told at too great a length");
         }
+        if let Some(answer) = &self.bad_answer {
+            answer.check()?;
+        }
         if crate::EwsServer::check_fingerprint(&self.untrusted).is_err() {
             return Err("has a certificate fingerprint that can't be one");
         }
@@ -257,20 +309,13 @@ impl EwsDirectoryResult {
         if calendars.values().any(|n| *n > crate::remote::MAX_REMOTE_CALENDARS) {
             return Err(TOO_MANY);
         }
-        let mut folders = std::collections::HashMap::<Id, usize>::new();
-        for download in &self.contacts {
-            bump(&mut folders, download.account);
-        }
-        if folders.values().any(|n| *n > crate::contact_sync::MAX_CONTACT_FOLDERS) {
+        if self.contacts.as_ref().is_some_and(|c| c.contacts.len() > crate::remote::MAX_CONTACTS)
+            || self.tasks.as_ref().is_some_and(|t| t.tasks.len() > crate::remote_tasks::MAX_TASKS)
+        {
             return Err(TOO_MANY);
         }
-        // (One run reads one owner's books, and no more of them than a folder listing may hold.)
-        if self.contact_listed.len() > 1 || self.contact_listed.iter().any(|p| p.books.len() > crate::contact_sync::MAX_CONTACT_FOLDERS) {
-            return Err(TOO_MANY);
-        }
-        // (A calendar or contacts folder with more items than are taken is taken as far as they
-        // go, and not as whole, by the merge: never refused here with what became of the changes
-        // sent.)
+        // (A calendar with more events than are taken is taken as far as they go, and not as
+        // whole, by the merge: never refused here with what became of the changes sent.)
         Ok(())
     }
 
@@ -337,6 +382,10 @@ pub struct EwsMailRequest {
     /// system's ([`crate::EwsServer::trusted`]); empty when none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trusted: String,
+    /// No copy of what is sent is to be filed in Sent Items (`file.options` `sentCopy`, off): the
+    /// message goes with `SendOnly`, and the server keeps none.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sent_no_copy: bool,
     /// Read the server's folder hierarchy in this run (`SyncFolderHierarchy` from `hierarchy`): the
     /// first run, a run that reads every folder, and the run after one that brought no folders.
     #[serde(skip_serializing_if = "is_false")]
@@ -571,6 +620,110 @@ pub struct EwsMessagePage {
     pub state: String,
 }
 
+/// How far the changes made here have gone up in a run (#252): how many of them the server has
+/// taken on, of how many the run had to send — the changes of folders and of messages, the
+/// drafts and the sends together. A piece of the run that carries changes carries its progress,
+/// so that a run pushing a large batch of marks (tens of thousands of messages marked read) is
+/// seen to move rather than a spinner saying only that it is at the folders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// A change in a folder's page that couldn't be taken in (#252): the folder (a server id, which the
+/// engine names), the kind of change the server sent, and the subject of its item when the answer
+/// had one — for the owner to find the message. No id is kept, and the log never takes the
+/// subject.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnreadableChange {
+    pub folder: String,
+    pub kind: String,
+    pub subject: String,
+}
+
+/// The server's answer that couldn't be used, kept whole so the owner can see what went wrong:
+/// the operation, the HTTP status, and the body (a document, or what a proxy sent instead). It
+/// may hold message text, so a host writes it only to the owner's own data folder, never a log
+/// line, and never sends it anywhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BadAnswer {
+    /// The SOAP operation whose answer it was (`SyncFolderItems`, `GetItem`, …).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub operation: String,
+    /// The HTTP status the server answered with.
+    pub status: u16,
+    /// Why MailCraft dropped it, in safe words: not a document that could be read, not the answer
+    /// to the request, an HTTP status the service doesn't use. Empty when not said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// The answer's body, as text (bytes that are not UTF-8 are replaced).
+    pub body: String,
+}
+
+impl BadAnswer {
+    /// Whether this is within what is kept, or why not.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.operation.len() > 64 || !self.operation.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("names an operation that can't be one");
+        }
+        if self.reason.len() > 200 || self.reason.chars().any(char::is_control) {
+            return Err("says why it was dropped at too great a length");
+        }
+        Ok(())
+    }
+}
+
+/// Why a folder couldn't be read at all in a run: the server gave a response code (kept
+/// apart as its short identifier, never its words), or it gave none, and then what went wrong
+/// with its answer — a kind, never its text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnreadWhy {
+    /// The server answered with a response code: `code` of [`UnreadFolder`] is its name, or empty
+    /// when it gave one that can't be named.
+    #[default]
+    Code,
+    /// The answer wasn't a document that could be read (not XML, cut short, nested without end).
+    Malformed,
+    /// The answer was a document, but not the answer to the request (wrong namespace, a missing
+    /// element, fewer answers than questions, a value that is not one).
+    Unexpected,
+    /// The server answered with an HTTP status the Exchange service does not use.
+    Status(u16),
+    /// The request may have gone out and its answer was lost.
+    Lost,
+    /// The server's answer was larger than MailCraft reads.
+    TooLarge,
+}
+
+impl UnreadWhy {
+    /// The server gave a code, so nothing else is to be said.
+    fn is_code(&self) -> bool {
+        matches!(self, Self::Code)
+    }
+}
+
+/// A folder that couldn't be read at all in a run: the folder (a server id, which the
+/// engine names as the owner knows it), the server's response code when it gave one (a short
+/// schema identifier, never its text), and why it couldn't be read when it gave none. No id is
+/// logged, and no server text is kept at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnreadFolder {
+    pub folder: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(skip_serializing_if = "UnreadWhy::is_code")]
+    pub why: UnreadWhy,
+    /// The server's answer itself when it couldn't be used, for the owner to look at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Box<BadAnswer>>,
+}
+
 /// What a run for an Exchange server account brought back, or a piece of it.
 ///
 /// A run arrives in pieces, in the order things were done (`partial` on all but the last), each
@@ -639,9 +792,21 @@ pub struct EwsMailResult {
     /// it was, is read again next time, and blocks the end of the run that would sweep.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// Those changes, each with its folder, the kind of change, and the subject of its item when
+    /// the answer had one: what the owner can find the message by.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<UnreadableChange>,
+    /// The folders (server ids) that couldn't be read at all, each with the server's response code
+    /// or why it gave none: the engine names them as the owner knows them and says why, so
+    /// that a folder that fails is not just "some folder".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<UnreadFolder>,
     /// Problems worth telling the owner; empty when all went well.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// The server's answer that couldn't be used, for the owner to look at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bad_answer: Option<Box<BadAnswer>>,
     /// The server said it was busy and to stay away this many seconds (`ErrorServerBusy`): all
     /// work for the account waits that long.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -659,6 +824,9 @@ pub struct EwsMailResult {
     /// How far the run has got, for the status bar.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<GraphProgress>,
+    /// How far what was changed here has gone up, while the run pushes it: the panel's bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up: Option<UpProgress>,
     /// The server turned the password down (a 401): the owner is asked for it again, and the run
     /// is not repeated by itself.
     #[serde(skip_serializing_if = "is_false")]
@@ -756,6 +924,25 @@ impl EwsMailResult {
         if self.blocked.len() > MAX_LISTED_FOLDERS || !self.blocked.iter().all(|id| id_ok(id)) {
             return Err(ODD_ID);
         }
+        if self.unreadable.len() > MAX_LISTED_FOLDERS
+            || self
+                .unreadable
+                .iter()
+                .any(|u| !id_ok(&u.folder) || u.kind.len() > 32 || u.subject.chars().count() > MAX_TEXT || u.kind.chars().any(char::is_control))
+        {
+            return Err("has an unreadable change that can't be told");
+        }
+        if self.unread.len() > MAX_LISTED_FOLDERS
+            || self.unread.iter().any(|u| !id_ok(&u.folder) || u.code.len() > MAX_EWS_CODE || !u.code.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err("has a folder that couldn't be read that can't be told");
+        }
+        if let Some(answer) = &self.bad_answer {
+            answer.check()?;
+        }
+        if self.unread.iter().any(|u| u.answer.as_ref().is_some_and(|answer| answer.check().is_err())) {
+            return Err("has a server answer that can't be kept");
+        }
         if self.threads.len() > MAX_THREAD_ASKS {
             return Err(TOO_MANY);
         }
@@ -795,6 +982,11 @@ impl EwsMailResult {
         if self.pages.iter().any(|p| !state_ok(&p.state) || !state_ok(&p.from)) {
             return Err("has a sync state that can't be one");
         }
+        if let Some(up) = self.up
+            && up.done > up.total
+        {
+            return Err("has gone further up than it had to");
+        }
         if let Some(directory) = &self.directory {
             directory.check()?;
         }
@@ -819,7 +1011,7 @@ impl EwsMailResult {
             }
         }
         for page in &self.pages {
-            if page.messages.len() > MAX_EWS_PAGE_MESSAGES || page.removed.len() > MAX_EWS_PAGE_MESSAGES || page.read.len() > MAX_EWS_PAGE_MESSAGES {
+            if page.messages.len() > MAX_EWS_PAGE_MESSAGES || page.removed.len() > MAX_EWS_PAGE_MESSAGES || page.read.len() > MAX_EWS_PAGE_READ {
                 return Err(TOO_MANY);
             }
             let message_odd = |m: &GraphMessage| !id_ok(&m.server.id) || (!m.server.folder.is_empty() && !id_ok(&m.server.folder));
@@ -871,7 +1063,11 @@ impl EwsMailResult {
             self.hierarchy = piece.hierarchy;
         }
         self.pages.extend(piece.pages);
-        self.blocked.extend(piece.blocked);
+        if !piece.blocked.is_empty() {
+            self.blocked.extend(piece.blocked);
+        }
+        self.unreadable.extend(piece.unreadable);
+        self.unread.extend(piece.unread);
         self.threads.extend(piece.threads);
         if piece.signature.is_some() {
             self.signature = piece.signature;
@@ -881,6 +1077,9 @@ impl EwsMailResult {
         (self.partial, self.whole, self.stopped) = (piece.partial, piece.whole, piece.stopped);
         if piece.progress.is_some() {
             self.progress = piece.progress;
+        }
+        if piece.up.is_some() {
+            self.up = piece.up;
         }
         self.auth_refused |= piece.auth_refused;
         if !piece.untrusted.is_empty() {
@@ -968,6 +1167,7 @@ impl std::fmt::Debug for EwsMailResult {
             .field("folders", &self.folders.as_ref().map(|folders| (folders.changed.len(), folders.deleted.len(), folders.afresh)))
             .field("pages", &self.pages.len())
             .field("blocked", &self.blocked.len())
+            .field("unread", &self.unread.len())
             .field("messages", &messages)
             .field("errors", &self.errors.len())
             .field("busy_for", &self.busy_for)

@@ -1,0 +1,1 @@
+- A folder can be made at the top level of an account, beside its Inbox, from the account's row in the folder pane: its context menu has New Folder…, which asks for the name and says the account it is made in. Before this, New Folder only ever put one under the folder in view, so a server whose folders sit beside the Inbox had no way to get a new one there.

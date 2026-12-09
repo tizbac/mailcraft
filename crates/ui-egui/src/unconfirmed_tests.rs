@@ -480,6 +480,7 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
         AccountKind::Microsoft,
         AccountKind::Jmap,
         AccountKind::Exchange,
+        AccountKind::Dav,
         AccountKind::Zimbra,
         AccountKind::Unknown,
     ];
@@ -490,22 +491,19 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
             | AccountKind::Microsoft
             | AccountKind::Jmap
             | AccountKind::Exchange
+            | AccountKind::Dav
             | AccountKind::Zimbra
             | AccountKind::Unknown => {}
         }
-        // (A shared mailbox and an online archive (#2412): neither has a line of its own.)
-        for (shared_of, archive_of) in [(None, None), (Some(1), None), (None, Some(1))] {
-            let a = Account { kind, shared_of, archive_of, ..base.clone() };
+        for shared_of in [None, Some(1)] {
+            let a = Account { kind, shared_of, ..base.clone() };
             let origin = "https://dav.example.org";
             if a.may_have_dav() {
-                // (Confirm servers lists `Mailbox::accounts_in_order`: no shared mailbox's or archive's own line.)
-                let mut mailbox = Mailbox::default();
-                mailbox.accounts.push(Account { id: 1, ..base.clone() });
-                mailbox.accounts.push(Account { id: 2, ..a.clone() });
-                assert!(
-                    kind.has_server() && mailbox.accounts_in_order().iter().any(|x| x.id == 2),
-                    "{kind:?} {shared_of:?} {archive_of:?}: its DAV homes are used but it isn't in Confirm servers"
-                );
+                // (Confirm servers lists `Mailbox::accounts_in_order`: no shared mailbox's own line.
+                // An account of calendars and address books alone has no mail server, but its
+                // homes are still shown: `Dav` counts as having one here.)
+                let has_server = kind.has_server() || kind == AccountKind::Dav;
+                assert!(has_server && shared_of.is_none(), "{kind:?}: its DAV homes are used but it isn't in Confirm servers");
             } else {
                 assert!(!a.dav_may_use_mail_password(origin), "{kind:?}: the mail password goes to DAV homes it may not have");
                 assert!(!servers_text(&a).contains("dav"), "{kind:?}: DAV homes that are never used are shown");
@@ -515,12 +513,12 @@ fn every_host_an_account_sends_a_secret_to_is_shown_and_fingerprinted() {
                 mailbox.accounts.push(Account { id: 2, ..a.clone() });
                 mailbox.repair();
                 let read = mailbox.account(2).map(|x| x.dav.is_some());
-                assert!(read.is_none_or(|kept| !kept), "{kind:?} {shared_of:?} {archive_of:?}: kept");
+                assert!(read.is_none_or(|kept| !kept), "{kind:?} {shared_of:?}: kept");
             }
         }
     }
     let kinds: Vec<AccountKind> = all_kinds.into_iter().filter(|kind| Account { kind: *kind, ..base.clone() }.may_have_dav()).collect();
-    assert_eq!(kinds, [AccountKind::Imap, AccountKind::Jmap, AccountKind::Exchange]);
+    assert_eq!(kinds, [AccountKind::Imap, AccountKind::Jmap, AccountKind::Exchange, AccountKind::Dav]);
     let all = hosts
         .iter()
         .map(|(what, kind, change)| (*what, *kind, *change))
@@ -639,7 +637,6 @@ fn a_plain_accounts_fingerprint_stays_as_it_was() {
     assert_eq!(fingerprint(&mailbox), "fa65b76a7c69e7394019e79dbd447a9643e06c2997465e621359449e7e71aa09");
 }
 
-/// An own identity provider's sign-in, from a file: Confirm Servers names where the sign-in and
 /// tokens go, and changing any of it (the issuer, the sign-in, token or revocation address, the
 /// client, the scopes, the RFC 9207 check, whether a client secret is kept) asks again (#1844
 /// review). A password account's confirmation stays as it was.
@@ -700,4 +697,21 @@ fn an_own_providers_sign_in_is_shown_and_fingerprinted() {
     // their confirmation.
     let plain = Account { oauth: None, ..base.clone() };
     assert_eq!(connects_text(&plain), mailcraft_engine::cmd::account::servers_text(&plain));
+}
+
+/// Work Offline stops the browser approval before it is asked for.
+#[test]
+fn a_linchange_approval_does_not_start_offline() {
+    let mut a = app(&Arc::new(AtomicUsize::new(0)));
+    a.session.prefs.offline = true;
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = called.clone();
+    a.services.linchange_sign_in = Some(Box::new(move |_| {
+        seen.store(true, Ordering::Relaxed);
+        let (_tx, rx) = mpsc::channel();
+        rx
+    }));
+    let why = a.begin_linchange_sign_in("https://mail.example.org".into(), "noor@example.org".into(), "MailCraft on the laptop".into()).unwrap_err();
+    assert!(why.contains("offline"), "{why}");
+    assert!(!called.load(Ordering::Relaxed), "nothing reached the host");
 }

@@ -1212,6 +1212,13 @@ pub fn paint(p: &Painter, r: Rect, name: &str, c: Color32, accent: Color32) {
                 pen.line(&[(10.0, y + 2.5), (14.0, y + 2.5)]);
             }
         }
+        // Linchange: its own mark, drawn here (a rounded square, an L and a small envelope).
+        "linchange" => {
+            pen.rect(2.5, 2.5, 17.5, 17.5, c);
+            pen.line(&[(6.0, 5.5), (6.0, 14.5), (11.5, 14.5)]);
+            pen.rect(11.0, 5.5, 16.0, 10.0, a);
+            pen.line_c(&[(11.5, 6.5), (13.5, 8.25), (15.5, 6.5)], a);
+        }
         "device" => {
             pen.rect(2.5, 3.5, 17.5, 13.5, c);
             pen.line(&[(10.0, 13.5), (10.0, 16.5)]);
@@ -1319,6 +1326,19 @@ pub fn paint(p: &Painter, r: Rect, name: &str, c: Color32, accent: Color32) {
             pen.line(&[(3.5, 5.5), (16.5, 5.5)]);
             pen.line(&[(3.5, 10.0), (16.5, 10.0)]);
             pen.line(&[(3.5, 14.5), (11.5, 14.5)]);
+        }
+        // Insert › Table: a grid, its first row a little heavier.
+        "table" => {
+            pen.rect(2.5, 4.5, 17.5, 15.5, c);
+            pen.line(&[(2.5, 8.0), (17.5, 8.0)]);
+            pen.line(&[(2.5, 11.5), (17.5, 11.5)]);
+            pen.line(&[(7.5, 4.5), (7.5, 15.5)]);
+            pen.line(&[(12.5, 4.5), (12.5, 15.5)]);
+        }
+        // Insert › Table › Cell Borders: a cell with a frame of its own inside the table's.
+        "tableBorders" => {
+            pen.rect(2.5, 4.5, 17.5, 15.5, c);
+            pen.rect(6.0, 7.5, 14.0, 13.0, c);
         }
         // A password's eye (#438): open, a click shows the password; struck through, it hides
         // it again.
@@ -1530,6 +1550,7 @@ pub const NAMES: &[&str] = &[
     "work",
     "server",
     "device",
+    "linchange",
     "tick",
     "bold",
     "italic",
@@ -1540,6 +1561,8 @@ pub const NAMES: &[&str] = &[
     "bullets",
     "numbering",
     "insertLink",
+    "table",
+    "tableBorders",
     "clearFormatting",
     "formatHtml",
     "formatPlain",

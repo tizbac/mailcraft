@@ -212,6 +212,8 @@ const SAFE: &[&str] = &[
     "mail.forward",
     "mail.forwardAsAttachment",
     "mail.editDraft",
+    // Any message opened as a new one to write (nothing goes until Send, which is asked about).
+    "mail.editAsNew",
     // A sent message opened again to send (nothing goes until Send, which is asked about).
     "mail.resend",
     // Writing (sending is not).
@@ -235,8 +237,24 @@ const SAFE: &[&str] = &[
     "compose.undoSend",
     "compose.attach",
     "compose.attachItem",
+    // Messages dragged into the one being written, attached whole as .eml files.
+    "compose.attachMessage",
     "insert.businessCard",
     "insert.picture",
+    "insert.table",
+    "table.borders",
+    "table.cellBorders",
+    "table.cellEdit",
+    "table.cellSelect",
+    "table.cellSelectAll",
+    "table.cellCopy",
+    "table.cellCut",
+    "table.cellType",
+    "table.cellPaste",
+    "table.cellPicture",
+    "table.cellErase",
+    "table.cellEnter",
+    "table.cellLeave",
     "compose.picture.set",
     "compose.picture.replace",
     "compose.removeAttachment",
@@ -356,6 +374,7 @@ const SAFE: &[&str] = &[
     // (People shows the address list; nothing is looked up for an agent: only what the owner types
     // in the window's search box is, #1262.)
     "people.addressBook",
+    "people.addressBooks",
     "view.reset",
     "view.inspect",
     "view.days",
@@ -740,6 +759,9 @@ const NEVER: &[&str] = &[
     "sync.zimbraRequest",
     "sync.applyZimbra",
     "sync.zimbraFetchRequest",
+    // Settling which copy to keep when a calendar server's changed too is the owner's own word.
+    "sync.davConflicts",
+    "sync.davResolve",
     // A search of the server goes only on the owner's own click (R6.2).
     "sync.graphSearchRequest",
     "sync.applyGraphSearch",
@@ -4062,6 +4084,7 @@ fn starting_text(s: &Session, id: &str, params: &Value) -> Option<String> {
         "mail.forward" => format!("forward {}", several()),
         "mail.forwardAsAttachment" => format!("forward {} as attachments", several()),
         "mail.editDraft" => format!("open the draft {}", one()),
+        "mail.editAsNew" => format!("open {} as a new message to write and send", one()),
         "mail.resend" => format!("open {} again as a new message to send", one()),
         "compose.undoSend" => "take back the message just sent and open it again to write".to_string(),
         "people.email" => format!("start a new message to the contact {}", contact()),

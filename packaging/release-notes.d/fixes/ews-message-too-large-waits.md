@@ -1,0 +1,1 @@
+- An Exchange message whose answer is longer than MailCraft reads is now marked as waiting until it is opened when a download passes it over, instead of being counted as an answer that couldn't be used.

@@ -89,8 +89,13 @@ fn export_name(app: &MailApp, id: &str, params: &Value) -> Option<String> {
         // The message named (a Save As that waited for its download names it), else the selected,
         // by the name the command gives it.
         "file.exportMessage" => {
+            let format = params
+                .get("format")
+                .and_then(Value::as_str)
+                .and_then(mailcraft_engine::SaveMessageFormat::parse)
+                .unwrap_or(s.prefs.save_message_format);
             let message = params.get("id").and_then(Value::as_u64).and_then(|id| s.mailbox.message(id)).or_else(|| s.reading_message());
-            message.map_or_else(|| clean("message", "eml"), mailcraft_engine::cmd::file::eml_name)
+            message.map_or_else(|| clean("message", format.extension()), |m| mailcraft_engine::cmd::file::message_name(m, format))
         }
         "file.saveAsPdf" => {
             // Named as the command names it: params it refuses leave the selected messages' name.
@@ -658,10 +663,10 @@ fn landed(app: &mut MailApp, path: &str, writing: Option<u64>, let_go: bool) {
     let _ = opened_path(app, purpose, &path, writing);
 }
 
-/// Whether `path` names a file of mail (.eml or .mbox), by its extension.
+/// Whether `path` names a file of mail (.eml, .mbox or .msg), by its extension.
 fn is_mail_file(path: &str) -> bool {
     use mailcraft_engine::io::Format;
-    matches!(Format::from_extension(path), Some(Format::Eml | Format::Mbox))
+    matches!(Format::from_extension(path), Some(Format::Eml | Format::Mbox | Format::Msg))
 }
 
 /// `path` waits its turn to be asked about ([`ask_next`]): once, and no more than
@@ -686,7 +691,7 @@ pub(crate) fn from_system(app: &mut MailApp, what: &str) {
     }
     let path = local_path(what);
     match Format::from_extension(&path) {
-        Some(Format::Eml) => {
+        Some(Format::Eml | Format::Msg) => {
             // Read in a window of its own and filed nowhere (#515): the owner keeps it with Move
             // to Folder or Save As, and closing the window leaves nothing in the mailbox.
             app.ui.backstage = false;
@@ -703,7 +708,11 @@ pub(crate) fn from_system(app: &mut MailApp, what: &str) {
 /// Save As in the window of a message file ([`crate::opened_message`]): the file's own bytes,
 /// where the owner says (a download in the browser).
 pub(crate) fn save_opened(app: &mut MailApp, window: u64, m: &mailcraft_model::Message, bytes: &[u8]) {
-    let name = mailcraft_engine::cmd::file::eml_name(m);
+    // The bytes are the file's own, so the name says which format they are in.
+    let name = match mailcraft_engine::io::Format::detect("", bytes) {
+        Some(mailcraft_engine::io::Format::Msg) => mailcraft_engine::cmd::file::message_name(m, mailcraft_engine::SaveMessageFormat::Msg),
+        _ => mailcraft_engine::cmd::file::eml_name(m),
+    };
     if let Some(save) = &app.services.download {
         match save(&name, bytes) {
             Ok(()) => app.status(crate::i18n::fmt(tl!("Downloaded {name}"), &[("name", &name)])),

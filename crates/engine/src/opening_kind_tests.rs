@@ -137,6 +137,10 @@ const REFUSED_ON_PURPOSE: &[&str] = &[
     "application/hta",
     "application/x-mozilla-bookmarks",
     "application/x-ipynb+json",
+    // The suite's own drawing and session files, which a desktop's MIME database files under JSON
+    // because they are written as one; they are not JSON a mailbox could open.
+    "application/x-soundcraft-session",
+    "application/x-solidcraft",
     "application/x-uml",
     "application/x-qtiplot",
     "application/x-font-pcf",
@@ -165,6 +169,13 @@ const REFUSED_ON_PURPOSE: &[&str] = &[
     "application/x-micropross-mplog",
     "application/x-netinstobserver",
     "application/x-nettl",
+    // A whole name the desktop types by itself rather than by the kind at its end: a distribution's
+    // package archive, a Kleopatra signed or encrypted tar, a GNU Radio graph.
+    "application/x-alpm-package",
+    "application/vnd.kde.kleopatra.pkcs7-encrypted-tar",
+    "application/vnd.kde.kleopatra.pkcs7-signed-tar",
+    "application/vnd.kde.kleopatra.pgp-signed-tar",
+    "application/gnuradio-grc",
     "application/x-rtpdump",
     "application/x-snoop",
     "application/x-tektronix-rf5",
@@ -192,9 +203,10 @@ fn what_is_refused_on_purpose_is_never_accepted() {
 
 /// Where this computer has the shared MIME database, every type it can give a file of a known kind
 /// is one the host accepts for it (or one refused on purpose), so that a file that is what its
-/// name says is never refused: the types of `*.kind`, of every doubled `*.x.kind`, and, for a name
-/// with several types (which GIO tells apart by what is in the file, [`SEVERAL`]), every more
-/// particular type of those. A type is taken by the name it stands for, not an alias of it.
+/// name says is never refused: the types of `*.kind` at the weight the desktop would give it, of
+/// every doubled `*.x.kind`, and, for a name with several types (which GIO tells apart by what is
+/// in the file, [`SEVERAL`]), every more particular type of those. A type is taken by the name it
+/// stands for, not an alias of it.
 #[test]
 fn the_known_types_cover_what_this_desktop_says() {
     let Ok(globs) = std::fs::read_to_string("/usr/share/mime/globs2") else {
@@ -207,25 +219,31 @@ fn the_known_types_cover_what_this_desktop_says() {
     // for `*.doc`) is the type it stands for: GIO gives that one (#1886).
     let aliases = std::fs::read_to_string("/usr/share/mime/aliases").unwrap_or_default();
     let aliases: std::collections::HashMap<&str, &str> = aliases.lines().filter_map(|l| l.split_once(' ')).collect();
-    let globs: Vec<(&str, String)> = globs
+    // Each line is `weight:type:pattern`. A file is typed by the pattern matching it with the
+    // greatest weight, and the ones below it never come up for that name: MuseScore's `*.md` at
+    // 40 is not what the desktop says a Markdown file is, since `text/markdown` stands at 50.
+    let globs: Vec<(usize, &str, String)> = globs
         .lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
-            let mut parts = l.split(':').skip(1);
+            let mut parts = l.split(':');
+            let w = parts.next()?.parse().ok()?;
             let t = parts.next()?;
-            Some((aliases.get(t).copied().unwrap_or(t), parts.next()?.to_ascii_lowercase()))
+            Some((w, aliases.get(t).copied().unwrap_or(t), parts.next()?.to_ascii_lowercase()))
         })
         .collect();
     let plain = |p: &str| p.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
     for (kind, types) in KNOWN {
         let accepted = |t: &str| types.iter().chain(REFUSED_ON_PURPOSE).any(|k| k.eq_ignore_ascii_case(t));
-        let own: std::collections::BTreeSet<&str> = globs.iter().filter(|(_, p)| *p == format!("*.{kind}")).map(|(t, _)| *t).collect();
+        let exact: Vec<(usize, &str)> = globs.iter().filter(|(_, _, p)| *p == format!("*.{kind}")).map(|(w, t, _)| (*w, *t)).collect();
+        let top = exact.iter().max_by_key(|(w, _)| *w).map_or(0, |(w, _)| *w);
+        let own: std::collections::BTreeSet<&str> = exact.iter().filter(|(w, _)| *w == top).map(|(_, t)| *t).collect();
         assert!(!own.is_empty(), "{kind}: the desktop doesn't know this kind by name");
         for t in &own {
             assert!(accepted(t), "{kind}: {t} is missing");
         }
         let suffix = format!(".{kind}");
-        for (t, p) in &globs {
+        for (_, t, p) in &globs {
             if let Some(stem) = p.strip_prefix("*.").and_then(|r| r.strip_suffix(suffix.as_str()))
                 && !stem.is_empty()
                 && plain(stem)

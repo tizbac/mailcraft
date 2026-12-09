@@ -76,7 +76,8 @@ pub(super) fn read(s: &mut Session, found: &Found) -> Result<(RichText, usize), 
     let mut used: HashSet<String> = HashSet::new();
     if let Some(e) = s.signature_edit.as_mut() {
         let mut sig = super::signature::edited(e)?;
-        let text = rich::from_html_with_pasted_pictures(&found.html, false, &mut |img| {
+        // A signature's cells are the owner's to type in, as a message's are.
+        let text = rich::from_html_with_pasted_pictures(&found.html, true, &mut |img| {
             let t = by_cid(img)?;
             if !used.insert(t.cid.clone()) {
                 return None;

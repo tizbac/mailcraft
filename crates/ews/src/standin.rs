@@ -201,6 +201,9 @@ pub struct State {
     /// A transport that carries no answer heavier than the request allows (#1783): over the
     /// `HttpRequest::max_response_bytes` of its own ask the body simply never arrives.
     pub transport_caps_bodies: bool,
+    /// A server that sends the changes of read state it already sent at the front of every new
+    /// page of a folder while it works through a long list of them, as Grommunio does (#252).
+    pub repeats_read_flags: bool,
     /// With [`Hostile::BadItems`]: only the items of this folder (its id) are bad; empty for all.
     pub bad_items_in: String,
     /// How many ids have been given out.
@@ -249,6 +252,12 @@ pub struct State {
     pub lists_no_recipients: bool,
     /// Every `GetItem` is refused as a whole: a fault of `ErrorInternalServerError`, HTTP 500.
     pub refuses_get_item: bool,
+    /// Every `SyncFolderItems` for these folders (their ids) is refused with
+    /// `ErrorInternalServerError`, as a folder whose mail the server won't read.
+    pub refuse_sync: Vec<String>,
+    /// Every `SyncFolderItems` for these folders (their ids) is answered with a body that isn't
+    /// XML at all, as a proxy's sign-in page or a broken server would be.
+    pub bad_sync: Vec<String>,
     /// `GetItem` answers these items with `ErrorItemNotFound`, as when they went between the
     /// listing and the question.
     pub gone_from_get_item: Vec<String>,
@@ -348,6 +357,7 @@ impl Default for State {
             busy_ops: Vec::new(),
             ignores_max: false,
             transport_caps_bodies: false,
+            repeats_read_flags: false,
             bad_items_in: String::new(),
             issued: 0,
             lacks_flag: false,
@@ -363,6 +373,8 @@ impl Default for State {
             takes_any_version: false,
             lists_no_recipients: false,
             refuses_get_item: false,
+            refuse_sync: Vec::new(),
+            bad_sync: Vec::new(),
             gone_from_get_item: Vec::new(),
             refused_in_get_item: Vec::new(),
             omits_recipients: false,

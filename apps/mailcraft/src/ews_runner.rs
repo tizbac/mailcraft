@@ -39,10 +39,11 @@
 //! Help › Copy Diagnostics say how long an Exchange run took, as for a Microsoft account.
 
 use std::future::{Future, ready};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mailcraft_ews::oab::OabError;
 use mailcraft_ews::{
@@ -51,8 +52,8 @@ use mailcraft_ews::{
 };
 use mailcraft_model::auto_replies::EwsAutoRepliesRequest;
 use mailcraft_model::sync::{
-    DirectoryKind, DirectoryPerson, EwsDirectoryRequest, EwsDirectoryResult, EwsFetchRequest, EwsMailRequest, EwsMailResult, EwsResolveRequest,
-    EwsResolveResult, EwsResolved, GraphFetchResult, MAX_RESOLVE_PEOPLE, MAX_RESOLVE_TEXTS, SyncPhase, Timings,
+    BadAnswer, DirectoryKind, DirectoryPerson, EwsDirectoryRequest, EwsDirectoryResult, EwsFetchRequest, EwsMailRequest, EwsMailResult,
+    EwsResolveRequest, EwsResolveResult, EwsResolved, GraphFetchResult, MAX_RESOLVE_PEOPLE, MAX_RESOLVE_TEXTS, SyncPhase, Timings,
 };
 use mailcraft_net::https::Connection;
 use mailcraft_net::{CertificateProblem, NetError};
@@ -110,6 +111,10 @@ pub(crate) struct Transport {
     sign_in: Mutex<SignIn>,
     /// Why the sign-in could not be had, when that is what stopped the run.
     auth_problem: Mutex<Option<AuthProblem>>,
+    /// What the last exchange's connection said when it could not get an answer, in a few of its
+    /// own words ("the server refused the connection"): for the line naming which server could not
+    /// be reached. Cleared with every new request.
+    trouble: Mutex<Option<String>>,
     /// How many EWS requests the run has made, for its timings ([`Transport::requests_asked`]).
     asked: AtomicU32,
 }
@@ -134,6 +139,7 @@ impl Transport {
             sign_in: Mutex::new(SignIn::default()),
             auth_problem: Mutex::new(None),
             asked: AtomicU32::new(0),
+            trouble: Mutex::new(None),
         }
     }
 
@@ -457,15 +463,41 @@ impl Transport {
 
     /// What a failed exchange is to the run. A certificate that is not accepted is kept apart (never
     /// a plain TLS error to the run's machine: it ends the run at once and asks); the rest is
-    /// told by its kind.
+    /// told by its kind. A connection that could not be made at all keeps a few of its own words,
+    /// so that the line naming the server can say what went wrong ([`HttpExchange::trouble`](crate::http::HttpExchange)).
     fn judged(&self, error: NetError) -> TransportError {
+        // What the connection itself said is kept for the line naming the server, whatever its kind.
+        if let Some(said) = mailcraft_net::https::connection_words(&error) {
+            self.note_trouble(&said);
+        }
+        // A server that took too long, or answered more than the request may read, or hung up, is
+        // its own kind of trouble, not one the transport has no words for.
+        if mailcraft_net::https::is_timed_out(&error) {
+            return TransportError::TimedOut;
+        }
+        if mailcraft_net::https::is_too_long(&error) {
+            return TransportError::BodyTooLarge;
+        }
+        if mailcraft_net::https::is_closed(&error) {
+            return TransportError::Unreachable;
+        }
         match error {
             NetError::Certificate(problem) => {
                 *self.stopped_at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(*problem);
                 TransportError::Tls
             }
-            NetError::Tls { .. } => TransportError::Tls,
-            NetError::Connect { .. } => TransportError::Unreachable,
+
+            NetError::Tls { reason, .. } => {
+                self.note_trouble(&reason.to_string());
+                TransportError::Tls
+            }
+            NetError::Connect { reason, .. } => {
+                self.note_trouble(&reason.to_string());
+                TransportError::Unreachable
+            }
+            // The account's own settings name a server that is not one: nothing went out, the
+            // network is not the thing to blame, and asking again changes nothing.
+            NetError::Config(_) => TransportError::Config,
             // (One answer past the limit is that message's own fault, not the server being out of reach.)
             too_long if mailcraft_net::https::is_too_long(&too_long) => TransportError::BodyTooLarge,
             other => {
@@ -474,13 +506,36 @@ impl Transport {
             }
         }
     }
+
+    /// A few words of what the connection itself said, for the line that says which server could
+    /// not be reached. Words only: control characters gone, at most 200 of them, nothing of the
+    /// owner's mail or of a credential (what a server answers is never kept here).
+    fn note_trouble(&self, said: &str) {
+        let clean: String = said.chars().take(200).filter(|c| !c.is_control()).collect();
+        let clean = clean.trim();
+        if !clean.is_empty() {
+            *self.trouble.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(clean.to_owned());
+        }
+    }
+
+    /// Nothing is known about the last connection: the next request's failure says its own thing.
+    fn forget_trouble(&self) {
+        *self.trouble.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
 }
 
 impl HttpExchange for Transport {
     fn exchange(&self, request: &HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
         // (The call blocks, on the run's own thread.)
         self.count_request();
+        // A new request: what an earlier connection said is no longer the thing to say about this
+        // one, even if this one gets an answer.
+        self.forget_trouble();
         ready(self.send(request))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.trouble.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 }
 
@@ -688,6 +743,11 @@ pub(crate) fn run_mail_following(
         if let Some(scheme) = transport.scheme_name() {
             scheme.clone_into(&mut piece.signed_in_with);
         }
+        // An answer that couldn't be used is written where the owner can look at it, and the
+        // piece says where: it may hold mail, so never a log line and never sent anywhere.
+        if let Some(line) = save_sync_error(&piece) {
+            piece.errors.push(line);
+        }
         emit(piece);
     }));
 }
@@ -718,7 +778,17 @@ pub(crate) fn run_fetch_with(request: &EwsFetchRequest, password: &str, cancel: 
     let transport = Transport::new(&request.trusted).with_ntlm(ntlm_key(&request.username, &request.email, password));
     let mut pause = |ms: u32| wait(cancel, ms);
     let result = crate::block_on::block_on(mailcraft_ews::fetch_messages(&client, &transport, request, cancel, &mut pause));
-    settled_fetch(result, transport.problem().as_ref(), transport.auth_problem())
+    let mut result = settled_fetch(result, transport.problem().as_ref(), transport.auth_problem());
+    // A message's answer that couldn't be used is kept where the owner can look at it, and the
+    // run says where. It may hold mail: never a log line, never sent anywhere.
+    for failure in result.failures.iter() {
+        if let Some(answer) = failure.answer.as_deref()
+            && let Some(line) = save_answer(answer, result.account, &result.email)
+        {
+            result.errors.push(line);
+        }
+    }
+    result
 }
 
 /// Looks names up in the address list of an Exchange server account on a thread of its own
@@ -1005,7 +1075,108 @@ pub(crate) fn run_calendar_with(request: &EwsDirectoryRequest, password: &str, c
     if let Some(scheme) = transport.scheme_name() {
         scheme.clone_into(&mut result.signed_in_with);
     }
+    if let Some(answer) = result.bad_answer.as_deref()
+        && let Some(line) = save_answer(answer, result.account, &result.email)
+    {
+        result.errors.push(line);
+    }
     result
+}
+
+/// The folder beside the mailbox where an Exchange answer that couldn't be used is kept.
+const SYNC_ERRORS: &str = "sync-errors";
+/// The most such files kept, and their total size: old ones go first.
+const MAX_SYNC_ERRORS: usize = 20;
+const MAX_SYNC_ERROR_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The answer that couldn't be used in `piece`, if any: the mail run's own, a folder's, or the
+/// calendar, contacts and to-dos'.
+fn answer_of(piece: &EwsMailResult) -> Option<&BadAnswer> {
+    piece
+        .bad_answer
+        .as_deref()
+        .or_else(|| piece.unread.iter().find_map(|folder| folder.answer.as_deref()))
+        .or_else(|| piece.directory.as_deref().and_then(|directory| directory.bad_answer.as_deref()))
+}
+
+/// Writes the answer an Exchange run couldn't use to the owner's data folder, and says the line
+/// that names it. `None` when there is no answer to write (or no data folder). The file is
+/// owner-only, holds what the server said (it may be mail), and is never sent or logged.
+fn save_sync_error(piece: &EwsMailResult) -> Option<String> {
+    let answer = answer_of(piece)?;
+    save_answer(answer, piece.account, &piece.email)
+}
+
+fn save_answer(answer: &BadAnswer, account: mailcraft_model::Id, email: &str) -> Option<String> {
+    // (A test's runs leave the owner's own folder alone; the writer itself is tested directly.)
+    if cfg!(test) {
+        return None;
+    }
+    let dir = mailcraft_control_key::settings_dir()?;
+    match write_sync_error(&dir, answer, account, email, SystemTime::now()) {
+        Ok(path) => Some(format!("The server's answer was saved for diagnosis in {}", path.display())),
+        Err(error) => {
+            log::warn!("ews: the answer that couldn't be used was not saved: {error}");
+            Some("The server's answer couldn't be used and wasn't saved".to_owned())
+        }
+    }
+}
+
+/// The file's text: what was asked, and the answer as it came.
+fn sync_error_text(answer: &BadAnswer, account: mailcraft_model::Id, email: &str) -> String {
+    let mut text = String::new();
+    text.push_str("MailCraft: an Exchange server's answer could not be used\n");
+    text.push_str(&format!("Account: {} ({account})\n", email.trim()));
+    text.push_str(&format!("Operation: {}\n", answer.operation.trim()));
+    text.push_str(&format!("HTTP status: {}\n", answer.status));
+    if !answer.reason.trim().is_empty() {
+        text.push_str(&format!("Why it was dropped: {}\n", answer.reason.trim()));
+    }
+    text.push_str("It may contain mail. It is kept only on this computer, and is never sent or logged.\n");
+    text.push_str("\n----- the server's answer -----\n");
+    text.push_str(&answer.body);
+    text.push('\n');
+    text
+}
+
+/// Writes one answer into `dir/sync-errors/`, then drops the oldest files beyond the caps.
+fn write_sync_error(dir: &Path, answer: &BadAnswer, account: mailcraft_model::Id, email: &str, now: SystemTime) -> std::io::Result<PathBuf> {
+    let folder = dir.join(SYNC_ERRORS);
+    mailcraft_engine::store::create_private_dir_all(&folder)?;
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut path = folder.join(format!("exchange-{seconds}-{account}.txt"));
+    // (Two answers in the same second: a suffix rather than one over the other.)
+    for n in 1..1_000u32 {
+        if !path.exists() {
+            break;
+        }
+        path = folder.join(format!("exchange-{seconds}-{account}-{n}.txt"));
+    }
+    mailcraft_engine::store::write_atomic(&path, sync_error_text(answer, account, email).as_bytes())?;
+    prune_sync_errors(&folder);
+    Ok(path)
+}
+
+/// Keeps at most [`MAX_SYNC_ERRORS`] files and [`MAX_SYNC_ERROR_BYTES`]: the oldest go first.
+/// (A failure to list or remove is ignored: it is a diagnostic, not the mailbox.)
+fn prune_sync_errors(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut files: Vec<(SystemTime, PathBuf, u64)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            meta.is_file().then(|| (meta.modified().unwrap_or(UNIX_EPOCH), entry.path(), meta.len()))
+        })
+        .collect();
+    // (Oldest first: the one just written is never the one dropped, however large it is.)
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut total: u64 = files.iter().map(|(_, _, size)| *size).sum();
+    while files.len() > MAX_SYNC_ERRORS || (total > MAX_SYNC_ERROR_BYTES && files.len() > 1) {
+        let (_, path, size) = files.remove(0);
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -64,20 +64,82 @@ fn a_change_with_no_usable_id_or_item_makes_the_page_no_page() {
     ];
     for (what, change) in bad {
         // Alone, and after changes that are fine: either way nothing of the page is handed on.
-        assert_eq!(page(&change, 10).unwrap_err(), Error::Unreadable, "{what}");
+        assert!(matches!(page(&change, 10).unwrap_err(), Error::Unreadable(_)), "{what}");
         let after = format!("<t:Create>{}</t:Create>{change}", bare("ID1"));
-        assert_eq!(page(&after, 10).unwrap_err(), Error::Unreadable, "{what}, after a good one");
+        assert!(matches!(page(&after, 10).unwrap_err(), Error::Unreadable(_)), "{what}, after a good one");
     }
     // A delete with a good id is a removal.
     let good = page("<t:Delete><t:ItemId Id=\"ID9\" ChangeKey=\"CK\"/></t:Delete>", 10).unwrap();
     assert_eq!(good.removed, ["ID9"]);
+    // What couldn't be taken in is named by the kind of change, and by its item's subject when the
+    // answer had one (for the owner's window only: the log takes neither).
+    match page("<t:Create><t:Message><t:Subject>Hello</t:Subject></t:Message></t:Create>", 10).unwrap_err() {
+        Error::Unreadable(why) => assert_eq!((why.kind.as_str(), why.subject.as_str()), ("Create", "Hello")),
+        other => panic!("{other:?}"),
+    }
+    match page("<t:Delete/>", 10).unwrap_err() {
+        Error::Unreadable(why) => assert_eq!((why.kind.as_str(), why.subject.as_str()), ("Delete", "")),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
-fn a_page_larger_than_the_model_takes_in_is_no_page() {
+fn a_page_larger_than_one_used_to_take_in_is_taken_whole() {
+    let changes: String = (0..2_100).map(|n| format!("<t:Create>{}</t:Create>", bare(&format!("ID{n}")))).collect();
+    let got = page(&changes, 512).unwrap_or_else(|why| panic!("2,100 items are a page: {why:?}"));
+    assert_eq!((got.messages.len(), got.last), (2_100, true));
+}
+
+#[test]
+fn a_page_of_read_state_changes_by_the_thousand_is_still_a_page() {
+    // (Grommunio sends the read states it already sent along with each new page: a folder whose mail
+    // was read in bulk answers with thousands of `ReadFlagChange`s and no items at all. They are an
+    // id and a flag, and the state says all of them have been given, so the page is taken in whole.)
     let changes: String =
-        (0..mailcraft_model::sync::MAX_EWS_PAGE_MESSAGES + 1).map(|n| format!("<t:Create>{}</t:Create>", bare(&format!("ID{n}")))).collect();
-    assert_eq!(page(&changes, 512).unwrap_err(), Error::Unreadable);
+        (0..12_000).map(|n| format!("<t:ReadFlagChange><t:ItemId Id=\"ID{n}\"/><t:IsRead>true</t:IsRead></t:ReadFlagChange>")).collect();
+    let got = page(&changes, 512).unwrap_or_else(|why| panic!("12,000 read states are a page: {why:?}"));
+    assert_eq!((got.read.len(), got.messages.len(), got.last), (12_000, 0, true));
+}
+
+#[test]
+fn a_page_of_read_states_past_the_old_cap_is_taken_whole() {
+    // (The same server sends the read states it already sent at the front of every page, so a page
+    // can carry far more of them than was once taken in. Every one is applied, and the state the
+    // server gave is taken with them: nothing the server sent is dropped and the folder goes on.)
+    let many = 25_000usize;
+    let changes: String = (0..many)
+        .map(|n| {
+            format!("<t:ReadFlagChange><t:ItemId Id=\"R{n}\"/><t:IsRead>{}</t:IsRead></t:ReadFlagChange>", if n % 2 == 0 { "true" } else { "false" })
+        })
+        .collect();
+    let got = page(&changes, 512).unwrap_or_else(|why| panic!("a page of {many} read states is still a page: {why:?}"));
+    assert_eq!((got.read.len(), got.last), (many, true));
+    assert_eq!(got.state, "S-NEW");
+    assert_eq!(
+        (got.read.first().map(|r| r.id.clone()), got.read.last().map(|r| r.id.clone())),
+        (Some("R0".to_owned()), Some(format!("R{}", many - 1)))
+    );
+    // (Items beside them are still items: each kind is applied, not counted against the other.)
+    let mixed: String = (0..1_000)
+        .map(|n| format!("<t:Create>{}</t:Create>", bare(&format!("ID{n}"))))
+        .chain((0..many + 5_000).map(|n| format!("<t:ReadFlagChange><t:ItemId Id=\"R{n}\"/><t:IsRead>true</t:IsRead></t:ReadFlagChange>")))
+        .collect();
+    let got = page(&mixed, 512).unwrap_or_else(|why| panic!("items with a long list of read states is a page: {why:?}"));
+    assert_eq!((got.messages.len(), got.read.len()), (1_000, many + 5_000));
+}
+
+#[test]
+fn a_page_of_more_items_than_the_old_limit_is_taken_whole() {
+    let changes: String = (0..2_100).map(|n| format!("<t:Create>{}</t:Create>", bare(&format!("ID{n}")))).collect();
+    let got = page(&changes, 200).unwrap_or_else(|why| panic!("2,100 items are a page: {why:?}"));
+    assert_eq!(got.messages.len(), 2_100);
+    // (Read states beside them are applied too.)
+    let mixed: String = (0..2_100)
+        .map(|n| format!("<t:Create>{}</t:Create>", bare(&format!("ID{n}"))))
+        .chain((0..5_000).map(|n| format!("<t:ReadFlagChange><t:ItemId Id=\"R{n}\"/><t:IsRead>false</t:IsRead></t:ReadFlagChange>")))
+        .collect();
+    let got = page(&mixed, 200).unwrap_or_else(|why| panic!("items with read states beside them is a page: {why:?}"));
+    assert_eq!((got.messages.len(), got.read.len()), (2_100, 5_000));
 }
 
 /// An item with more recipients or categories than the reader keeps says so (#566): a rule then
@@ -176,7 +238,6 @@ fn a_subject_that_exactly_fills_the_xml_readers_room_is_whole() {
     assert_eq!(read(&format!("{fits}c")), (String::new(), true), "one byte more");
 }
 
-/// Every page shape names the read state exactly once: no base shape promises it (measured, one
 /// server answers the `Default` base without it, and an answer without it parses as unread), and
 /// a field named twice is a schema risk of its own on the strict validators.
 #[test]
@@ -185,4 +246,16 @@ fn every_shape_names_the_read_state_exactly_once() {
         let xml = SyncFolderItems::new("an-item-id", "", 100, shape).element().write();
         assert_eq!(xml.matches("message:IsRead").count(), 1, "{label} asked the read state otherwise than once");
     }
+}
+
+#[test]
+fn a_real_servers_fifty_thousand_read_states_are_a_page() {
+    // The answer Grommunio sent: 49,952 read-state changes in 8.8 MB, three elements each, which
+    // is at the edge of the parser's node guard.
+    let many = 50_000usize;
+    let changes: String = (0..many)
+        .map(|n| format!("<t:ReadFlagChange><t:ItemId Id=\"AAMkAGI2-n-{n}\" ChangeKey=\"CK{n}\"/><t:IsRead>true</t:IsRead></t:ReadFlagChange>"))
+        .collect();
+    let got = page(&changes, 512).unwrap_or_else(|why| panic!("50,000 read states are a page: {why:?}"));
+    assert_eq!((got.read.len(), got.messages.len(), got.last), (many, 0, true));
 }

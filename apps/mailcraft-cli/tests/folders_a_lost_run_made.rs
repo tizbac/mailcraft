@@ -456,7 +456,9 @@ fn a_parent_here_of_another_name_is_never_tied_to_the_level_its_child_lies_under
         (work.flags, work.uid_validity, work.messages) = ("\\HasChildren".into(), 52, vec![on_server(1, "Agenda")]);
     }
     run_in_pieces(&mut r.s, r.account);
-    assert_eq!(r.s.mailbox.folder(projects).map(|f| f.remote.clone()), Some(String::new()));
+    // (A folder made here is made on the server, and the folder moved into it goes with it: what
+    // is checked here is that "Projects" is not tied to "Work", whose level this child lay under.)
+    assert_eq!(r.s.mailbox.folder(projects).map(|f| f.remote.clone()), Some("Projects".to_string()));
     let work = r.following("Work");
     assert_eq!(work.len(), 1);
     assert_ne!(work[0], projects);
@@ -479,7 +481,7 @@ fn a_child_moved_under_a_new_parent_after_its_mailbox_was_made_ties_nothing_abov
     r.s.run("folder.move", &json!({"id": acme, "parent": old})).unwrap();
     r.imap.world().mailboxes.push(mailbox("Clients", "\\HasChildren", 41));
     run_in_pieces(&mut r.s, r.account);
-    assert_eq!(r.s.mailbox.folder(old).map(|f| f.remote.clone()), Some(String::new()));
+    assert_eq!(r.s.mailbox.folder(old).map(|f| f.remote.clone()), Some("Clients.Old".to_string()));
     assert!(!r.following("Clients").contains(&old));
 }
 

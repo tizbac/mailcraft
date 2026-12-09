@@ -82,29 +82,52 @@ pub fn sends(s: &Session, account: Id) -> Vec<SendUp> {
             }
             Some(decided)
         })
-        .map(|m| match m.server_draft.as_ref().and(super::graph_drafts::draft_up_whole(&m)) {
-            // A Digitally signed message goes as its own bytes (#30 R19): sending the draft the
-            // server has would have Microsoft build the message again, and the signature break.
-            // The draft it was saved as is taken away once it has gone.
-            Some(draft) if (m.sign_with.is_some() || m.encrypt_with.is_some() || m.encrypt == Some(true)) && !exchange && !jmap => {
-                SendUp { message: m.id, draft: None, mime: Some(Box::new(m.clone())), discard: draft.id }
+        .map(|m| {
+            // The folder the owner chose for what is sent from this address (`sentFolders`): an
+            // Exchange server account can file it in one of its own folders (a shared mailbox's,
+            // say). Other kinds are filed by their server in its own Sent Items.
+            let sent_folder = if exchange {
+                s.prefs
+                    .sent_folder(&m.from.email)
+                    .and_then(|id| mb.folder(id))
+                    .filter(|f| f.account == account)
+                    .and_then(|f| f.server.as_ref())
+                    .map(|server| server.id.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            match m.server_draft.as_ref().and(super::graph_drafts::draft_up_whole(&m)) {
+                // A Digitally signed message goes as its own bytes (#30 R19): sending the draft the
+                // server has would have Microsoft build the message again, and the signature break.
+                // The draft it was saved as is taken away once it has gone.
+                Some(draft) if (m.sign_with.is_some() || m.encrypt_with.is_some() || m.encrypt == Some(true)) && !exchange && !jmap => {
+                    SendUp { message: m.id, draft: None, mime: Some(Box::new(m.clone())), discard: draft.id, sent_folder: sent_folder.clone() }
+                }
+                // An Exchange server account's message always goes as its MIME, with the server filing
+                // the copy in Sent Items (not every server files one when a saved draft is sent); the
+                // draft it was saved as is named so that the run takes it away once the send is clear
+                // (E8).
+                Some(draft) if exchange => SendUp {
+                    message: m.id,
+                    draft: Some(draft),
+                    mime: Some(Box::new(m.clone())),
+                    discard: String::new(),
+                    sent_folder: sent_folder.clone(),
+                },
+                // Sent as it is here, every field and attachment written over what the server has:
+                // whatever was changed on the server meanwhile is the owner's to lose (AU2-14).
+                Some(draft) if !jmap => SendUp {
+                    message: m.id,
+                    draft: Some(mailcraft_model::sync::DraftUp { change_key: String::new(), ..draft }),
+                    mime: None,
+                    discard: String::new(),
+                    sent_folder: sent_folder.clone(),
+                },
+                // No draft on the server. A delivery receipt is not a header: the network side makes
+                // this MIME into a draft, sets the flag, and sends that, instead of `sendMail`.
+                _ => SendUp { message: m.id, draft: None, mime: Some(Box::new(m.clone())), discard: String::new(), sent_folder },
             }
-            // An Exchange server account's message always goes as its MIME, with the server filing
-            // the copy in Sent Items (not every server files one when a saved draft is sent); the
-            // draft it was saved as is named so that the run takes it away once the send is clear
-            // (E8).
-            Some(draft) if exchange => SendUp { message: m.id, draft: Some(draft), mime: Some(Box::new(m.clone())), discard: String::new() },
-            // Sent as it is here, every field and attachment written over what the server has:
-            // whatever was changed on the server meanwhile is the owner's to lose (AU2-14).
-            Some(draft) if !jmap => SendUp {
-                message: m.id,
-                draft: Some(mailcraft_model::sync::DraftUp { change_key: String::new(), ..draft }),
-                mime: None,
-                discard: String::new(),
-            },
-            // No draft on the server. A delivery receipt is not a header: the network side makes
-            // this MIME into a draft, sets the flag, and sends that, instead of `sendMail`.
-            _ => SendUp { message: m.id, draft: None, mime: Some(Box::new(m.clone())), discard: String::new() },
         })
         .collect()
 }
@@ -204,7 +227,7 @@ pub fn waiting_at(mb: &Mailbox, now: i64, account: Id) -> usize {
 /// it is held.
 pub fn send_done(mb: &mut Mailbox, account: Id, done: &SendDone, lang: mailcraft_i18n::Lang, said: &mut Vec<String>) -> bool {
     let mut notices = Vec::new();
-    let changed = send_done_at(mb, account, done, lang, said, &mut notices, None);
+    let changed = send_done_at(mb, account, done, lang, said, false, &mut notices, None);
     said.extend(notices);
     changed
 }
@@ -217,6 +240,7 @@ pub fn send_done_at(
     done: &SendDone,
     lang: mailcraft_i18n::Lang,
     said: &mut Vec<String>,
+    sent_unread: bool,
     notices: &mut Vec<String>,
     now: Option<i64>,
 ) -> bool {
@@ -351,8 +375,10 @@ pub fn send_done_at(
                 m.sent_here = true;
                 return true;
             }
-            // The server's copy comes down as a message of its own: it takes the reminder.
+            // The server's copy comes down as a message of its own: it takes the reminder, and
+            // the read state the owner chose (`file.options` `sentUnread`).
             mb.keep_follow_up_for_copy(done.message, now.unwrap_or_default());
+            mb.keep_sent_read_for_copy(done.message, !sent_unread, now.unwrap_or_default());
             mb.forget_message(done.message).is_ok() || changed
         }
         // Exchange won't let the owner send as the shared mailbox nor on its behalf (#70): said

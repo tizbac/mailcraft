@@ -15,12 +15,13 @@
 //! `t:DistinguishedFolderId` carries a `t:Mailbox` and every item is then read in that mailbox
 //! with the owner's own sign-in.
 
-use mailcraft_model::contact_sync::ContactField;
 use mailcraft_model::remote::{RemoteContact, RemoteEvent, RemoteEventKind};
+use mailcraft_model::remote_tasks::{RemoteTask, RemoteTaskList};
 use mailcraft_model::{Address, Attendee, Freq, Importance, Labeled, PostalAddress, Recurrence, Response, ResponseOptions, ShowAs};
 use mailcraft_time::{Date, DateTime, Timestamp, Weekday};
 
 use crate::error::Error;
+use crate::folder::FolderInfo;
 use crate::reply::Reply;
 use crate::soap::{Element, MESSAGES, TYPES};
 use crate::xml::Node;
@@ -39,16 +40,65 @@ const MAX_CATEGORY: usize = 255;
 
 /// The folder class of a calendar.
 pub const CALENDAR_CLASS: &str = "IPF.Appointment";
-/// The folder class of a contacts folder.
-pub const CONTACTS_CLASS: &str = "IPF.Contact";
-/// Most entries one of a contact's dictionaries keeps: e-mail addresses, numbers, addresses.
-const MAX_ENTRIES: usize = 50;
+/// Most entries taken from one dictionary a contact or a to-do carries.
+const MAX_ENTRIES: usize = 1_000;
+
+/// Which kind of item a folder holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Calendar items (appointments and meetings).
+    Calendar,
+    /// Contacts.
+    Contacts,
+    /// To-dos.
+    Tasks,
+}
+
+impl Kind {
+    /// The folder class the service gives a folder of this kind.
+    pub fn class(self) -> &'static str {
+        match self {
+            Self::Calendar => CALENDAR_CLASS,
+            Self::Contacts => "IPF.Contact",
+            Self::Tasks => "IPF.Task",
+        }
+    }
+
+    /// The distinguished name of the account's default folder of this kind.
+    pub fn distinguished(self) -> crate::folder::DistinguishedFolder {
+        match self {
+            Self::Calendar => crate::folder::DistinguishedFolder::Calendar,
+            Self::Contacts => crate::folder::DistinguishedFolder::Contacts,
+            Self::Tasks => crate::folder::DistinguishedFolder::Tasks,
+        }
+    }
+
+    /// The schema's name for the default folder of this kind.
+    fn default_folder(self) -> &'static str {
+        match self {
+            Self::Calendar => "calendar",
+            Self::Contacts => "contacts",
+            Self::Tasks => "tasks",
+        }
+    }
+}
+
+/// One item a `FindItem` brought.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A calendar item.
+    Event(Box<RemoteEvent>),
+    /// A contact.
+    Contact(Box<RemoteContact>),
+    /// A to-do.
+    Task(Box<RemoteTask>),
+}
 
 /// A page of a calendar folder's items.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ItemsPage {
     /// The items of the page.
-    pub items: Vec<RemoteEvent>,
+    pub items: Vec<Item>,
     /// This page reaches the end (`IncludesLastItemInRange`).
     pub last: bool,
     /// How many items the server put in the page, read or not: what the next page's offset moves
@@ -65,6 +115,7 @@ impl std::fmt::Debug for ItemsPage {
 /// The request `FindItem` for a folder, with all of an item's properties.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FindItems {
+    kind: Kind,
     folder: String,
     /// A calendar stretch (from, up to), as instants: read as a `CalendarView`.
     view: Option<(Timestamp, Timestamp)>,
@@ -82,15 +133,15 @@ pub struct FindItems {
 
 impl std::fmt::Debug for FindItems {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FindItems").field("view", &self.view.is_some()).field("offset", &self.offset).finish()
+        f.debug_struct("FindItems").field("kind", &self.kind).field("view", &self.view.is_some()).field("offset", &self.offset).finish()
     }
 }
 
 impl FindItems {
-    /// Reads `max` items of `folder` (its server id; empty: the account's default calendar) from
-    /// `offset`.
-    pub fn new(folder: &str, offset: u32, max: u32) -> Self {
-        Self { folder: folder.to_owned(), view: None, offset, max: max.clamp(1, MAX_PAGE), plain: false, mailbox: String::new(), marked: None }
+    /// Reads `max` items of `kind` from `folder` (its server id; empty: the account's default
+    /// folder of that kind) from `offset`.
+    pub fn new(kind: Kind, folder: &str, offset: u32, max: u32) -> Self {
+        Self { kind, folder: folder.to_owned(), view: None, offset, max: max.clamp(1, MAX_PAGE), plain: false, mailbox: String::new(), marked: None }
     }
 
     /// An empty folder is the default calendar of `mailbox` (a shared mailbox's address).
@@ -132,12 +183,17 @@ impl FindItems {
     /// `ErrorInvalidPropertyForOperation`): only what tells the items apart and where they fall.
     /// The rest comes with [`GetCalendarItems`].
     pub fn element(&self) -> Element {
-        let mut shape = Element::new("m:ItemShape").child(Element::new("t:BaseShape").text("IdOnly"));
-        if !self.plain {
+        // (A calendar lists what tells its items apart and where they fall; the rest comes whole
+        // with `GetCalendarItems`. A contact or a to-do is read whole here: it is small.)
+        let (base, fields): (&str, &[&str]) = match self.kind {
+            Kind::Calendar => ("IdOnly", &LIST_FIELDS),
+            Kind::Contacts => ("AllProperties", &CONTACT_FIELDS),
+            Kind::Tasks => ("AllProperties", &TASK_FIELDS),
+        };
+        let mut shape = Element::new("m:ItemShape").child(Element::new("t:BaseShape").text(base));
+        if !self.plain && !fields.is_empty() {
             shape = shape.child(
-                LIST_FIELDS
-                    .iter()
-                    .fold(Element::new("t:AdditionalProperties"), |list, uri| list.child(Element::new("t:FieldURI").attr("FieldURI", uri))),
+                fields.iter().fold(Element::new("t:AdditionalProperties"), |list, uri| list.child(Element::new("t:FieldURI").attr("FieldURI", uri))),
             );
         }
         let page = match self.view {
@@ -150,7 +206,7 @@ impl FindItems {
                 .attr("Offset", &self.offset.to_string())
                 .attr("BasePoint", "Beginning"),
         };
-        let folder = folder_element(&self.folder, &self.mailbox);
+        let folder = folder_element(self.kind, &self.folder, &self.mailbox);
         let mut find = Element::new("m:FindItem").attr("Traversal", "Shallow").child(shape).child(page);
         if let Some(token) = &self.marked {
             let constant = Element::new("t:FieldURIOrConstant").child(Element::new("t:Constant").attr("Value", token));
@@ -172,12 +228,17 @@ impl FindItems {
                     continue;
                 }
                 page.listed = page.listed.saturating_add(1);
-                if let Some(read) = read_listed(item) {
+                let read = match self.kind {
+                    Kind::Calendar => read_listed(item).map(|event| Item::Event(Box::new(event))),
+                    Kind::Contacts => read_contact(item).map(|contact| Item::Contact(Box::new(contact))),
+                    Kind::Tasks => read_task(item).map(|task| Item::Task(Box::new(task))),
+                };
+                if let Some(read) = read {
                     page.items.push(read);
                 }
             }
         }
-        page.last = includes_last(root);
+        page.last = root.attribute("IncludesLastItemInRange").is_none_or(|last| !last.trim().eq_ignore_ascii_case("false"));
         Ok(page)
     }
 }
@@ -185,6 +246,24 @@ impl FindItems {
 /// What a list asks of each item: enough to tell it apart and place it.
 const LIST_FIELDS: [&str; 6] =
     ["calendar:Start", "calendar:End", "calendar:IsAllDayEvent", "calendar:CalendarItemType", "calendar:UID", "item:LastModifiedTime"];
+
+/// What a list asks of a contact beyond `AllProperties`, which leaves out the places, the site,
+/// the birthday and the department (Grommunio's answer does). Never its body: a server refuses
+/// `item:Body` in a `FindItem`, and [`GetItemBodies`] reads what was listed whole after.
+const CONTACT_FIELDS: [&str; 7] = [
+    "item:Categories",
+    "item:LastModifiedTime",
+    "contacts:PhysicalAddresses",
+    "contacts:BusinessHomePage",
+    "contacts:Birthday",
+    "contacts:Department",
+    "contacts:Nickname",
+];
+
+/// What a list asks of a to-do beyond `AllProperties`: whether it is done, and when. Never its
+/// body, as for a contact ([`GetItemBodies`]).
+const TASK_FIELDS: [&str; 6] =
+    ["item:Categories", "item:ReminderIsSet", "item:ReminderDueBy", "item:LastModifiedTime", "task:IsComplete", "task:CompleteDate"];
 
 /// What [`GetCalendarItems`] asks of each item beyond `AllProperties`: what a server leaves out of
 /// it (Grommunio's leaves out the body and the people invited) and what is MailCraft's own.
@@ -291,158 +370,24 @@ impl GetCalendarItems {
     }
 }
 
-/// A page of a contacts folder: the ids the list gave, the contacts themselves coming with
-/// [`GetContactItems`].
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct ContactsPage {
-    /// What the server listed: each contact's id and change key, from the item id.
-    pub ids: Vec<(String, String)>,
-    /// This page reaches the end (`IncludesLastItemInRange`).
-    pub last: bool,
-    /// How many items the server put in the page, read or not: what the next page's offset
-    /// moves by, so that an item that can't be read is neither read twice nor ends the listing.
-    pub listed: usize,
-    /// How many of them were contacts: whether the page's ids are all of its contacts. An item
-    /// that isn't one — a distribution list — takes its place in the listing but is none.
-    pub contacts: usize,
-}
-
-impl std::fmt::Debug for ContactsPage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ContactsPage").field("ids", &self.ids.len()).field("last", &self.last).finish()
-    }
-}
-
-/// The request `FindItem` for a contacts folder. A listing never carries a body or a dictionary
-/// the server protects against `FindItem` — and the id is all a list needs to tell the contacts
-/// apart: each comes whole with [`GetContactItems`], as a calendar's events do.
+/// `GetItem` of an item's body alone — a contact's notes, a to-do's details: at most
+/// [`GET_BATCH`] to a request. A list never carries a body (a server refuses `item:Body` in a
+/// `FindItem`), so what was listed is read whole with this afterwards.
 #[derive(Clone, PartialEq, Eq)]
-pub struct FindContacts {
-    folder: String,
-    offset: u32,
-    max: u32,
-    /// The mailbox whose default contacts folder an empty `folder` is.
-    mailbox: String,
-}
-
-impl std::fmt::Debug for FindContacts {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FindContacts").field("offset", &self.offset).field("max", &self.max).finish()
-    }
-}
-
-/// Whether the page the server listed reaches the end: `IncludesLastItemInRange` is an
-/// `xs:boolean`, so only "true" and "1" say it does. Not said, or said otherwise, is not taken
-/// for the end: a listing that might go on is paged on or kept as not whole — never read as
-/// done, which would let a merge drop what the unread pages hold.
-fn includes_last(root: &Node) -> bool {
-    root.attribute("IncludesLastItemInRange").is_some_and(|last| {
-        let last = last.trim();
-        last.eq_ignore_ascii_case("true") || last == "1"
-    })
-}
-
-impl FindContacts {
-    /// Reads `max` contacts of `folder` (its server id; empty: the account's default contacts
-    /// folder) from `offset`.
-    pub fn new(folder: &str, offset: u32, max: u32) -> Self {
-        Self { folder: folder.to_owned(), offset, max: max.clamp(1, MAX_PAGE), mailbox: String::new() }
-    }
-
-    /// An empty folder is the default contacts folder of `mailbox`.
-    #[must_use]
-    pub fn in_mailbox(mut self, mailbox: &str) -> Self {
-        mailbox.trim().clone_into(&mut self.mailbox);
-        self
-    }
-
-    /// The operation as the schema has it.
-    pub fn element(&self) -> Element {
-        let shape = Element::new("m:ItemShape").child(Element::new("t:BaseShape").text("IdOnly"));
-        let page = Element::new("m:IndexedPageItemView")
-            .attr("MaxEntriesReturned", &self.max.to_string())
-            .attr("Offset", &self.offset.to_string())
-            .attr("BasePoint", "Beginning");
-        let folder = contacts_folder_element(&self.folder, &self.mailbox);
-        Element::new("m:FindItem").attr("Traversal", "Shallow").child(shape).child(page).child(Element::new("m:ParentFolderIds").child(folder))
-    }
-
-    /// The server's answer.
-    pub fn answer(&self, reply: &Reply) -> Result<ContactsPage, Error> {
-        let messages = reply.messages("FindItem")?;
-        let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
-        let node = message.ok()?;
-        let root = node.child_in(MESSAGES, "RootFolder").ok_or(Error::Unexpected)?;
-        let mut page = ContactsPage::default();
-        if let Some(items) = root.child_in(TYPES, "Items") {
-            for item in &items.children {
-                if *item.namespace != *TYPES {
-                    continue;
-                }
-                page.listed = page.listed.saturating_add(1);
-                if item.is(TYPES, "Contact") {
-                    page.contacts = page.contacts.saturating_add(1);
-                    if let Some(id) = item_id(item) {
-                        page.ids.push(id);
-                    }
-                }
-            }
-        }
-        page.last = includes_last(root);
-        Ok(page)
-    }
-}
-
-/// What [`GetContactItems`] asks of each contact beyond `AllProperties`: what a server leaves out
-/// of it (Grommunio's calendar answers leave out the body and the people; its contacts likewise
-/// the notes and the dictionaries) — asked for by name, a server that has them answers both ways.
-const CONTACT_FIELDS: [&str; 16] = [
-    "item:Body",
-    "item:Categories",
-    "item:LastModifiedTime",
-    "contacts:DisplayName",
-    "contacts:GivenName",
-    "contacts:MiddleName",
-    "contacts:Surname",
-    "contacts:Nickname",
-    "contacts:CompanyName",
-    "contacts:JobTitle",
-    "contacts:Department",
-    "contacts:EmailAddresses",
-    "contacts:PhoneNumbers",
-    "contacts:PhysicalAddresses",
-    "contacts:Birthday",
-    "contacts:BusinessHomePage",
-];
-
-/// What a server gave of one contact asked for whole.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GotContact {
-    /// The contact.
-    Item(Box<RemoteContact>),
-    /// There is no such contact (`ErrorItemNotFound`).
-    Gone,
-    /// It couldn't be read: any other answer.
-    Failed,
-}
-
-/// `GetItem` of contacts, whole: at most [`GET_BATCH`] to a request.
-#[derive(Clone, PartialEq, Eq)]
-pub struct GetContactItems {
+pub struct GetItemBodies {
     ids: Vec<String>,
 }
 
-impl std::fmt::Debug for GetContactItems {
+impl std::fmt::Debug for GetItemBodies {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GetContactItems").field("ids", &self.ids.len()).finish()
+        f.debug_struct("GetItemBodies").field("ids", &self.ids.len()).finish()
     }
 }
 
-impl GetContactItems {
-    /// The first [`GET_BATCH`] of `ids` (pairs of id and change key, as [`FindContacts`] gives
-    /// them) that can be ids.
-    pub fn new(ids: &[(String, String)]) -> Self {
-        Self { ids: ids.iter().filter(|(id, _)| crate::folder::valid_id(id)).take(GET_BATCH).map(|(id, _)| id.clone()).collect() }
+impl GetItemBodies {
+    /// The first [`GET_BATCH`] of `ids` that can be ids.
+    pub fn new(ids: &[String]) -> Self {
+        Self { ids: ids.iter().filter(|id| crate::folder::valid_id(id)).take(GET_BATCH).cloned().collect() }
     }
 
     /// The ids asked for, in order.
@@ -452,9 +397,7 @@ impl GetContactItems {
 
     /// The operation as the schema has it.
     pub fn element(&self) -> Element {
-        let listed = CONTACT_FIELDS
-            .iter()
-            .fold(Element::new("t:AdditionalProperties"), |list, uri| list.child(Element::new("t:FieldURI").attr("FieldURI", uri)));
+        let listed = Element::new("t:AdditionalProperties").child(Element::new("t:FieldURI").attr("FieldURI", "item:Body"));
         let shape = Element::new("m:ItemShape")
             .child(Element::new("t:BaseShape").text("AllProperties"))
             .child(Element::new("t:BodyType").text("Text"))
@@ -463,24 +406,19 @@ impl GetContactItems {
         Element::new("m:GetItem").child(shape).child(ids)
     }
 
-    /// Each contact asked for, in order: one the server answered with an error for fails alone.
-    pub fn answer(&self, reply: &Reply) -> Result<Vec<GotContact>, Error> {
+    /// Each body asked for, by the item's id: one the server answers with an error for, or leaves
+    /// out, has no entry here (the item is then without a body, and nothing else of it is lost).
+    pub fn answer(&self, reply: &Reply) -> Result<Vec<(String, String)>, Error> {
         let messages = reply.messages("GetItem")?;
-        let mut out: Vec<GotContact> = messages
-            .iter()
-            .take(self.ids.len())
-            .map(|message| match message.ok() {
-                Ok(node) => node
-                    .child_in(MESSAGES, "Items")
-                    .and_then(|items| items.children.iter().find(|c| *c.namespace == *TYPES))
-                    .and_then(read_contact)
-                    .map_or(GotContact::Failed, |contact| GotContact::Item(Box::new(contact))),
-                Err(Error::Server(crate::error::ResponseCode::ItemNotFound)) => GotContact::Gone,
-                Err(_) => GotContact::Failed,
-            })
-            .collect();
-        // (A server that answers for fewer than were asked: the rest are unread.)
-        out.resize(self.ids.len(), GotContact::Failed);
+        let mut out = Vec::new();
+        for message in messages.iter().take(self.ids.len()) {
+            let Ok(node) = message.ok() else { continue };
+            let Some(item) = node.child_in(MESSAGES, "Items").and_then(|items| items.children.iter().find(|c| *c.namespace == *TYPES)) else {
+                continue;
+            };
+            let Some((id, _)) = item_id(item) else { continue };
+            out.push((id, body_text(item)));
+        }
         Ok(out)
     }
 }
@@ -496,108 +434,6 @@ fn read_listed(node: &Node) -> Option<RemoteEvent> {
     }
     let (id, change_key) = item_id(node)?;
     Some(RemoteEvent { id, change_key, ..RemoteEvent::default() })
-}
-
-/// A contact as a server has it: the names, then its dictionaries — each entry keeps the label
-/// its server key stands for, so a number read as a business one is sent back as one ([`crate::contact_sync::ews_places`]).
-/// What the dictionaries hold in an order the server has no key for stays on this computer
-/// ([`crate::contact_sync::keep_ews_overflow`]).
-fn read_contact(node: &Node) -> Option<RemoteContact> {
-    if !node.is(TYPES, "Contact") {
-        return None;
-    }
-    let (id, change_key) = item_id(node)?;
-    let labeled = |name: &str, key: &str, map: &dyn Fn(&str) -> String| -> Vec<Labeled> {
-        let Some(dict) = node.child_in(TYPES, name) else { return Vec::new() };
-        dict.children
-            .iter()
-            .take(MAX_ENTRIES)
-            .filter_map(|entry| {
-                let value = line(entry.text.trim(), MAX_LINE);
-                if value.is_empty() {
-                    return None;
-                }
-                let key = entry.attribute(key).unwrap_or("");
-                Some(Labeled { label: map(key), value })
-            })
-            .collect()
-    };
-    let email_label = |key: &str| {
-        match key {
-            "EmailAddress1" => "work",
-            "EmailAddress2" => "home",
-            "EmailAddress3" => "other",
-            _ => "other",
-        }
-        .to_string()
-    };
-    let phone_label = |key: &str| {
-        match key {
-            "BusinessPhone" | "BusinessPhone2" => "business",
-            "HomePhone" | "HomePhone2" => "home",
-            "MobilePhone" => "mobile",
-            "BusinessFax" => "business fax",
-            "HomeFax" => "home fax",
-            "OtherFax" => "other fax",
-            "Pager" => "pager",
-            "AssistantPhone" => "assistant",
-            "CompanyMainPhone" => "company",
-            "CarPhone" => "car",
-            "Callback" => "callback",
-            "Isdn" => "isdn",
-            "PrimaryPhone" => "primary",
-            "RadioPhone" => "radio",
-            "Telex" => "telex",
-            "TtyTddPhone" => "tty",
-            _ => "other",
-        }
-        .to_string()
-    };
-    let addresses = node
-        .child_in(TYPES, "PhysicalAddresses")
-        .map(|dict| {
-            dict.children
-                .iter()
-                .take(MAX_ENTRIES)
-                .map(|entry| PostalAddress {
-                    label: match entry.attribute("Key").unwrap_or("") {
-                        "Business" => "business",
-                        "Home" => "home",
-                        _ => "other",
-                    }
-                    .to_string(),
-                    street: text(child_text(entry, "Street"), MAX_LINE),
-                    city: line(child_text(entry, "City"), MAX_LINE),
-                    region: line(child_text(entry, "State"), MAX_LINE),
-                    postal_code: line(child_text(entry, "PostalCode"), MAX_LINE),
-                    country: line(child_text(entry, "CountryOrRegion"), MAX_LINE),
-                })
-                .filter(|address| !address.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let websites: Vec<String> =
-        node.child_in(TYPES, "BusinessHomePage").map(|n| line(&n.text, MAX_LINE)).filter(|site| !site.is_empty()).into_iter().collect();
-    Some(RemoteContact {
-        id,
-        change_key,
-        display_name: line(child_text(node, "DisplayName"), MAX_LINE),
-        first: line(child_text(node, "GivenName"), MAX_LINE),
-        middle: line(child_text(node, "MiddleName"), MAX_LINE),
-        last: line(child_text(node, "Surname"), MAX_LINE),
-        nickname: line(child_text(node, "Nickname"), MAX_LINE),
-        company: line(child_text(node, "CompanyName"), MAX_LINE),
-        title: line(child_text(node, "JobTitle"), MAX_LINE),
-        department: line(child_text(node, "Department"), MAX_LINE),
-        emails: labeled("EmailAddresses", "Key", &email_label),
-        phones: labeled("PhoneNumbers", "Key", &phone_label),
-        addresses,
-        websites,
-        birthday: child_day(node, "Birthday"),
-        notes: body_text(node),
-        modified: child_time(node, "LastModifiedTime").unwrap_or(0),
-        categories: Some(categories(node)),
-    })
 }
 
 /// `text` on one line, `most` characters at the most.
@@ -740,13 +576,7 @@ fn body_text(node: &Node) -> String {
 pub fn not_kept_whole(node: &Node, notes: bool, people: bool) -> Option<&'static str> {
     if notes && let Some(body) = node.child_in(TYPES, "Body") {
         let html = body.attribute("BodyType").is_some_and(|kind| kind.eq_ignore_ascii_case("HTML"));
-        // (A body the server says it cut is not whole either, though nothing here asks it to cut.)
-        // `xs:boolean`: "true" or "1".
-        let truncated = body.attribute("IsTruncated").is_some_and(|said| {
-            let said = said.trim();
-            said.eq_ignore_ascii_case("true") || said == "1"
-        });
-        if truncated || body.text_cut || body.text.chars().count() > MAX_TEXT || (html && !body.text.trim().is_empty()) {
+        if body.text_cut || body.text.chars().count() > MAX_TEXT || (html && !body.text.trim().is_empty()) {
             return Some("its notes on the server are longer than are kept here");
         }
     }
@@ -900,66 +730,35 @@ fn child_in_types<'n>(node: &'n Node, name: &str) -> Option<&'n Node> {
     node.child_in(TYPES, name)
 }
 
-/// The rule a `Recurrence` element says, when the mailbox can keep it whole: `None` for one it
-/// can't (a relative pattern on "a weekday", a weekend day or any day; days it doesn't know; a day
-/// of the month or a month other than the rule's first day has). The series' occurrences are then
-/// events of their own, and its rule is never written back as something else.
+/// The rule a `Recurrence` element says, when the mailbox can keep it.
 fn read_recurrence(node: &Node) -> Option<Recurrence> {
     let pattern = node.children.first()?;
     let range = node.children.get(1);
-    let first = range.and_then(|range| child_day(range, "StartDate"));
-    let interval = match pattern.child_in(TYPES, "Interval") {
-        Some(n) => n.text.trim().parse::<u32>().ok().filter(|n| (1..=MAX_INTERVAL).contains(n))?,
-        None => 1,
-    };
-    let mut rule = Recurrence { interval, ..Recurrence::default() };
-    // (The day of the month and the month a pattern says are the rule's first day's: the model
-    // counts from that day, so one that says another is not kept.)
-    let on_first = |name: &str, of: fn(Date) -> u8| match (child_number::<u8>(pattern, name), first) {
-        (Some(said), Some(first)) => said == of(first),
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
+    let interval = |p: &Node| p.child_in(TYPES, "Interval").and_then(|n| n.text.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 999);
+    let mut rule = Recurrence { interval: interval(pattern), ..Recurrence::default() };
+    let mut named = false;
     match pattern.name.as_str() {
-        "DailyRecurrence" => rule.freq = Freq::Daily,
+        "DailyRecurrence" => {
+            rule.freq = Freq::Daily;
+            named = true;
+        }
         "WeeklyRecurrence" => {
             rule.freq = Freq::Weekly;
             // (The days it falls on: a series on Mondays and Wednesdays is not one on Mondays.)
-            rule.by_day = days_of_week(child_text(pattern, "DaysOfWeek"))?;
-            // Weeks are counted from Monday here; every other week is another series when the
-            // server's weeks start on another day that falls between its days. (Not said, as
-            // Exchange 2010 doesn't: Sunday, as what is written here is taken.)
-            let week_start = match child_text(pattern, "FirstDayOfWeek") {
-                "" => Weekday::Sun,
-                named => weekday_named(named)?,
-            };
-            if interval > 1 && !same_weeks(&rule.by_day, first, week_start) {
-                return None;
-            }
+            rule.by_day = days_of_week(child_text(pattern, "DaysOfWeek"));
+            named = true;
         }
         "AbsoluteMonthlyRecurrence" => {
             rule.freq = Freq::Monthly;
-            if !on_first("DayOfMonth", |day| day.day) {
-                return None;
-            }
+            named = true;
         }
         "AbsoluteYearlyRecurrence" => {
             rule.freq = Freq::Yearly;
-            if !on_first("DayOfMonth", |day| day.day) || !month_is_first(pattern, first) {
-                return None;
-            }
+            named = true;
         }
         "RelativeMonthlyRecurrence" | "RelativeYearlyRecurrence" => {
-            let yearly = pattern.name == "RelativeYearlyRecurrence";
-            rule.freq = if yearly { Freq::Yearly } else { Freq::Monthly };
-            if yearly && !month_is_first(pattern, first) {
-                return None;
-            }
-            // One weekday, counted: "the last weekday" (any of Monday to Friday) is not "the
-            // last Friday", and the model has no way of saying it.
-            let mut days = child_text(pattern, "DaysOfWeek").split([' ', ',', ';']).filter(|day| !day.trim().is_empty());
-            let (Some(day), None) = (days.next().and_then(|day| weekday_named(day.trim())), days.next()) else { return None };
-            rule.by_day = vec![day];
+            rule.freq = if pattern.name == "RelativeYearlyRecurrence" { Freq::Yearly } else { Freq::Monthly };
+            rule.by_day = days_of_week(child_text(pattern, "DaysOfWeek"));
             rule.nth = Some(match child_text(pattern, "DayOfWeekIndex") {
                 "First" => 1,
                 "Second" => 2,
@@ -968,99 +767,177 @@ fn read_recurrence(node: &Node) -> Option<Recurrence> {
                 "Last" => -1,
                 _ => return None,
             });
+            named = true;
         }
-        _ => return None,
+        _ => {}
+    }
+    if !named {
+        return None;
     }
     if let Some(range) = range {
         match range.name.as_str() {
-            "EndDateRecurrence" => rule.until = Some(child_day(range, "EndDate")?),
+            "EndDateRecurrence" => rule.until = child_day(range, "EndDate"),
             "NumberedRecurrence" => {
-                rule.count = Some(range.child_in(TYPES, "NumberOfOccurrences").and_then(|n| n.text.trim().parse::<u32>().ok()).filter(|n| *n > 0)?)
+                rule.count = range.child_in(TYPES, "NumberOfOccurrences").and_then(|n| n.text.trim().parse::<u32>().ok()).filter(|n| *n > 0)
             }
-            "NoEndRecurrence" => {}
-            _ => return None,
+            _ => {}
         }
     }
     Some(rule)
 }
 
-/// Whether a yearly pattern's `Month` is the month of the rule's first day (when that is known).
-fn month_is_first(pattern: &Node, first: Option<Date>) -> bool {
-    let said = (1u8..).zip(MONTHS).find(|(_, name)| *name == child_text(pattern, "Month")).map(|(month, _)| month);
-    match (said, first) {
-        (Some(said), Some(first)) => said == first.month,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
+/// The weekdays a `DaysOfWeek` text names (`Monday Wednesday`, or `Monday,Wednesday`).
+fn days_of_week(text: &str) -> Vec<Weekday> {
+    text.split([' ', ',', ';'])
+        .filter_map(|day| match day.trim() {
+            "Sunday" => Some(Weekday::Sun),
+            "Monday" => Some(Weekday::Mon),
+            "Tuesday" => Some(Weekday::Tue),
+            "Wednesday" => Some(Weekday::Wed),
+            "Thursday" => Some(Weekday::Thu),
+            "Friday" => Some(Weekday::Fri),
+            "Saturday" => Some(Weekday::Sat),
+            _ => None,
+        })
+        .collect()
 }
-
-/// The weekdays a `DaysOfWeek` text names (`Monday Wednesday`, or `Monday,Wednesday`; `Weekday`
-/// is Monday to Friday, `WeekendDay` Saturday and Sunday, `Day` all seven), in order; `None` when
-/// it names none, or one this program doesn't know.
-fn days_of_week(text: &str) -> Option<Vec<Weekday>> {
-    const WEEK: [Weekday; 7] = [Weekday::Mon, Weekday::Tue, Weekday::Wed, Weekday::Thu, Weekday::Fri, Weekday::Sat, Weekday::Sun];
-    let mut days = Vec::new();
-    for (n, name) in text.split([' ', ',', ';']).map(str::trim).filter(|name| !name.is_empty()).enumerate() {
-        // (More names than there are ways of naming days: not a list this program reads.)
-        if n >= 16 {
-            return None;
-        }
-        match name {
-            "Day" => days.extend(WEEK),
-            "Weekday" => days.extend(&WEEK[..5]),
-            "WeekendDay" => days.extend(&WEEK[5..]),
-            _ => days.push(weekday_named(name)?),
-        }
-    }
-    days.sort();
-    days.dedup();
-    (!days.is_empty()).then_some(days)
-}
-
-/// Whether every other (third, ...) week on `days`, from `first`, falls on the same days with
-/// weeks that start on `week_start` as with weeks that start on Monday, as the model counts them:
-/// so when the days (and the first one's) all lie on the same side of `week_start`.
-fn same_weeks(days: &[Weekday], first: Option<Date>, week_start: Weekday) -> bool {
-    let start = week_start.index();
-    let mut all = days.iter().copied().chain(first.map(Date::weekday));
-    let after = |day: Weekday| day.index() >= start;
-    match all.next() {
-        Some(one) => all.all(|day| after(day) == after(one)),
-        None => true,
-    }
-}
-
-/// The weekday a `DayOfWeekType` names, when it is one day.
-fn weekday_named(name: &str) -> Option<Weekday> {
-    WEEKDAYS.iter().find(|(said, _)| *said == name).map(|(_, day)| *day)
-}
-
-/// The days of the week as the schema names them.
-const WEEKDAYS: [(&str, Weekday); 7] = [
-    ("Sunday", Weekday::Sun),
-    ("Monday", Weekday::Mon),
-    ("Tuesday", Weekday::Tue),
-    ("Wednesday", Weekday::Wed),
-    ("Thursday", Weekday::Thu),
-    ("Friday", Weekday::Fri),
-    ("Saturday", Weekday::Sat),
-];
-
-/// The months as the schema names them.
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/// The most days, weeks or months between a series' occurrences (read or written), and the most
-/// occurrences written: as many as Exchange's own forms offer.
-const MAX_INTERVAL: u32 = 999;
-const MAX_OCCURRENCES: u32 = 999;
-
-// ---- what goes up ----
 
 /// The property set of the mark a new event is made with ([`RemoteEvent::token`]): a name of
 /// MailCraft's own, so that an event whose making was not answered is found again rather than
 /// made twice ([`FindItems::marked`]).
 const TOKEN_SET: &str = "6f1c3d2e-8a4b-4c5d-9e7f-1a2b3c4d5e6f";
 const TOKEN_NAME: &str = "MailCraftToken";
+
+/// A contact as a server has it.
+fn read_contact(node: &Node) -> Option<RemoteContact> {
+    if !node.is(TYPES, "Contact") {
+        return None;
+    }
+    let (id, change_key) = item_id(node)?;
+    let labeled = |name: &str, key: &str, map: &dyn Fn(&str) -> String| -> Vec<Labeled> {
+        let Some(dict) = node.child_in(TYPES, name) else { return Vec::new() };
+        dict.children
+            .iter()
+            .take(MAX_ENTRIES)
+            .filter_map(|entry| {
+                let value = line(entry.text.trim(), MAX_LINE);
+                if value.is_empty() {
+                    return None;
+                }
+                let key = entry.attribute(key).unwrap_or("");
+                Some(Labeled { label: map(key), value })
+            })
+            .collect()
+    };
+    let email_label = |key: &str| {
+        match key {
+            "EmailAddress1" => "work",
+            "EmailAddress2" => "home",
+            "EmailAddress3" => "other",
+            _ => "other",
+        }
+        .to_string()
+    };
+    let phone_label = |key: &str| {
+        match key {
+            "BusinessPhone" | "BusinessPhone2" => "business",
+            "HomePhone" | "HomePhone2" => "home",
+            "MobilePhone" => "mobile",
+            "BusinessFax" => "business fax",
+            "HomeFax" => "home fax",
+            "OtherFax" => "other fax",
+            "Pager" => "pager",
+            "AssistantPhone" => "assistant",
+            "CompanyMainPhone" => "company",
+            _ => "other",
+        }
+        .to_string()
+    };
+    let addresses = node
+        .child_in(TYPES, "PhysicalAddresses")
+        .map(|dict| {
+            dict.children
+                .iter()
+                .take(MAX_ENTRIES)
+                .map(|entry| PostalAddress {
+                    label: match entry.attribute("Key").unwrap_or("") {
+                        "Business" => "business",
+                        "Home" => "home",
+                        _ => "other",
+                    }
+                    .to_string(),
+                    street: text(child_text(entry, "Street"), MAX_LINE),
+                    city: line(child_text(entry, "City"), MAX_LINE),
+                    region: line(child_text(entry, "State"), MAX_LINE),
+                    postal_code: line(child_text(entry, "PostalCode"), MAX_LINE),
+                    country: line(child_text(entry, "CountryOrRegion"), MAX_LINE),
+                })
+                .filter(|address| !address.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let websites: Vec<String> =
+        node.child_in(TYPES, "BusinessHomePage").map(|n| line(&n.text, MAX_LINE)).filter(|site| !site.is_empty()).into_iter().collect();
+    Some(RemoteContact {
+        id,
+        change_key,
+        uid: String::new(),
+        display_name: line(child_text(node, "DisplayName"), MAX_LINE),
+        first: line(child_text(node, "GivenName"), MAX_LINE),
+        middle: line(child_text(node, "MiddleName"), MAX_LINE),
+        last: line(child_text(node, "Surname"), MAX_LINE),
+        nickname: line(child_text(node, "Nickname"), MAX_LINE),
+        company: line(child_text(node, "CompanyName"), MAX_LINE),
+        title: line(child_text(node, "JobTitle"), MAX_LINE),
+        department: line(child_text(node, "Department"), MAX_LINE),
+        emails: labeled("EmailAddresses", "Key", &email_label),
+        phones: labeled("PhoneNumbers", "Key", &phone_label),
+        addresses,
+        websites,
+        birthday: child_day(node, "Birthday"),
+        notes: body_text(node),
+        modified: child_time(node, "LastModifiedTime").unwrap_or(0),
+        ..RemoteContact::default()
+    })
+}
+
+/// A to-do as a server has it.
+fn read_task(node: &Node) -> Option<RemoteTask> {
+    if !node.is(TYPES, "Task") {
+        return None;
+    }
+    let (id, change_key) = item_id(node)?;
+    let completed =
+        if child_true(node, "IsComplete") || child_text(node, "Status") == "Completed" { child_time(node, "CompleteDate").or(Some(1)) } else { None };
+    let reminder = child_true(node, "ReminderIsSet").then(|| child_time(node, "ReminderDueBy")).flatten();
+    Some(RemoteTask {
+        id,
+        list: String::new(),
+        change_key,
+        title: line(child_text(node, "Subject"), MAX_LINE),
+        notes: body_text(node),
+        start: child_day(node, "StartDate"),
+        due: child_day(node, "DueDate"),
+        completed,
+        importance: importance(node),
+        categories: categories(node),
+        reminder,
+    })
+}
+
+/// The to-do lists a folder listing names.
+pub fn task_lists(folders: &[FolderInfo]) -> Vec<RemoteTaskList> {
+    folders
+        .iter()
+        .take(mailcraft_model::remote_tasks::MAX_TASK_LISTS)
+        .map(|folder| RemoteTaskList { id: folder.id.as_str().to_owned(), complete: true, shared: false })
+        .collect()
+}
+
+/// The folders of `kind` in a `FindFolder` page.
+pub fn folders_of_kind(page: &crate::folder::FoldersPage, kind: Kind) -> Vec<FolderInfo> {
+    page.folders.iter().filter(|folder| folder.class.eq_ignore_ascii_case(kind.class())).cloned().collect()
+}
 
 /// The `ExtendedFieldURI` of the mark.
 fn token_uri() -> Element {
@@ -1087,8 +964,8 @@ fn read_token(node: &Node) -> String {
 
 /// The `t:CalendarItem` element of a new event, whole. Its parts are in the schema's order (the
 /// item's own, then the calendar's): a server that validates the order (Exchange Server) refuses
-/// anything else. `None` when its rule can't be said to the server as it is ([`UNKEPT_REPEAT`]).
-pub fn calendar_item(event: &RemoteEvent, zone: &str, sender: Option<&Address>) -> Option<Element> {
+/// anything else.
+pub fn calendar_item(event: &RemoteEvent, zone: &str, sender: Option<&Address>) -> Element {
     let mut item = Element::new("t:CalendarItem").child(Element::new("t:Subject").text(&line(&event.title, MAX_LINE)));
     if event.private {
         item = item.child(Element::new("t:Sensitivity").text("Private"));
@@ -1129,12 +1006,12 @@ pub fn calendar_item(event: &RemoteEvent, zone: &str, sender: Option<&Address>) 
         item = item.child(people.into_iter().fold(Element::new(name), Element::child));
     }
     if let Some(rule) = &event.recurrence {
-        item = item.child(recurrence_element(rule, anchor_day(event.series_day, event.start, event.all_day, zone))?);
+        item = item.child(recurrence_element(rule, anchor_day(event.series_day, event.start, event.all_day, zone)));
     }
     if !zone.trim().is_empty() {
         item = item.child(Element::new("t:StartTimeZone").attr("Id", zone.trim())).child(Element::new("t:EndTimeZone").attr("Id", zone.trim()));
     }
-    Some(item.child(Element::new("t:AllowNewTimeProposal").text(if event.options.allow_proposals { "true" } else { "false" })))
+    item.child(Element::new("t:AllowNewTimeProposal").text(if event.options.allow_proposals { "true" } else { "false" }))
 }
 
 /// The longest reminder written, in minutes (four weeks).
@@ -1274,7 +1151,10 @@ pub fn sender_change(id: &str, change_key: &str, sender: &Address) -> Option<Ele
     let id = Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key.trim());
     Some(
         Element::new("m:UpdateItem")
-            .attr("ConflictResolution", "NeverOverwrite")
+            // (Only while the server still has the version the change was made on; without a key
+            // — a creation, or the owner's own choice over the server's copy — whatever version
+            // is there.)
+            .attr("ConflictResolution", if change_key.trim().is_empty() { "AlwaysOverwrite" } else { "NeverOverwrite" })
             .attr("SendMeetingInvitationsOrCancellations", "SendToNone")
             .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(id).child(updates))),
     )
@@ -1297,382 +1177,108 @@ fn appointment_state_flags() -> Element {
 }
 
 /// The `t:Recurrence` element of a rule, counted from `first`, the day of its first occurrence
-/// (in the series' own zone). Its dates are days (`xs:date`), as the schema has them. `None` for
-/// a rule the schema has no way of saying as it is ([`UNKEPT_REPEAT`]): it is refused rather
-/// than sent as another series.
-fn recurrence_element(rule: &Recurrence, first: Option<Date>) -> Option<Element> {
+/// (in the series' own zone). Its dates are days (`xs:date`), as the schema has them.
+fn recurrence_element(rule: &Recurrence, first: Option<Date>) -> Element {
     let first = first.unwrap_or(Date { year: 1970, month: 1, day: 1 });
-    // (0 reads as 1, as the model has it.)
-    let interval = rule.interval.max(1);
-    if interval > MAX_INTERVAL {
-        return None;
-    }
-    let mut days = if rule.by_day.is_empty() { vec![first.weekday()] } else { rule.by_day.clone() };
-    days.sort();
-    days.dedup();
-    let names = || days.iter().map(|day| weekday_name(*day)).collect::<Vec<_>>().join(" ");
-    let interval_element = || Element::new("t:Interval").text(&interval.to_string());
-    let weekly = |every: u32| {
-        // Weeks are counted from Monday here, and the schema's oldest versions can't say so: a
-        // server counts them from Sunday, and every other week on a Sunday and another day
-        // would fall on other days there.
-        if every > 1 && !same_weeks(&days, Some(first), Weekday::Sun) {
-            return None;
+    let interval = rule.interval.clamp(1, 999).to_string();
+    let days = || weekdays(rule, first);
+    let nth = || nth_name(rule.nth.unwrap_or(1));
+    let pattern = match rule.freq {
+        Freq::Daily => Element::new("t:DailyRecurrence").child(Element::new("t:Interval").text(&interval)),
+        Freq::Weekly => {
+            Element::new("t:WeeklyRecurrence").child(Element::new("t:Interval").text(&interval)).child(Element::new("t:DaysOfWeek").text(&days()))
         }
-        Some(
-            Element::new("t:WeeklyRecurrence")
-                .child(Element::new("t:Interval").text(&every.to_string()))
-                .child(Element::new("t:DaysOfWeek").text(&names())),
-        )
-    };
-    let pattern = match (rule.freq, rule.nth.filter(|nth| *nth != 0)) {
-        (Freq::Daily, _) if rule.by_day.is_empty() => Element::new("t:DailyRecurrence").child(interval_element()),
-        // "Every weekday": the schema has no daily pattern on some days, and says it as a week
-        // with those days in it. Every other day on some days has no such way.
-        (Freq::Daily, _) if interval == 1 => weekly(1)?,
-        (Freq::Daily, _) => return None,
-        (Freq::Weekly, _) => weekly(interval)?,
-        (Freq::Monthly, None) => {
-            Element::new("t:AbsoluteMonthlyRecurrence").child(interval_element()).child(Element::new("t:DayOfMonth").text(&first.day.to_string()))
-        }
-        // (The yearly patterns have no interval: every other year has no way of being said.)
-        (Freq::Yearly, _) if interval != 1 => return None,
-        (Freq::Yearly, None) => Element::new("t:AbsoluteYearlyRecurrence")
+        Freq::Monthly if rule.nth.is_some() => Element::new("t:RelativeMonthlyRecurrence")
+            .child(Element::new("t:Interval").text(&interval))
+            .child(Element::new("t:DaysOfWeek").text(&days()))
+            .child(Element::new("t:DayOfWeekIndex").text(nth())),
+        Freq::Yearly if rule.nth.is_some() => Element::new("t:RelativeYearlyRecurrence")
+            .child(Element::new("t:DaysOfWeek").text(&days()))
+            .child(Element::new("t:DayOfWeekIndex").text(nth()))
+            .child(Element::new("t:Month").text(month_name(first.month))),
+        Freq::Monthly => Element::new("t:AbsoluteMonthlyRecurrence")
+            .child(Element::new("t:Interval").text(&interval))
+            .child(Element::new("t:DayOfMonth").text(&first.day.to_string())),
+        Freq::Yearly => Element::new("t:AbsoluteYearlyRecurrence")
             .child(Element::new("t:DayOfMonth").text(&first.day.to_string()))
-            .child(Element::new("t:Month").text(month_name(first.month)?)),
-        // One weekday, counted first to fourth or last (a fifth has no name).
-        (Freq::Monthly | Freq::Yearly, Some(_)) if days.len() != 1 => return None,
-        (Freq::Monthly, Some(nth)) => Element::new("t:RelativeMonthlyRecurrence")
-            .child(interval_element())
-            .child(Element::new("t:DaysOfWeek").text(&names()))
-            .child(Element::new("t:DayOfWeekIndex").text(nth_name(nth)?)),
-        (Freq::Yearly, Some(nth)) => Element::new("t:RelativeYearlyRecurrence")
-            .child(Element::new("t:DaysOfWeek").text(&names()))
-            .child(Element::new("t:DayOfWeekIndex").text(nth_name(nth)?))
-            .child(Element::new("t:Month").text(month_name(first.month)?)),
+            .child(Element::new("t:Month").text(month_name(first.month))),
     };
     let start = Element::new("t:StartDate").text(&first.iso());
-    // (A range ends one way: a rule with both a count and a last day has no way of being said.)
-    if rule.count.is_some() && rule.until.is_some() {
-        return None;
-    }
     let range = if let Some(count) = rule.count {
-        if !(1..=MAX_OCCURRENCES).contains(&count) {
-            return None;
-        }
-        Element::new("t:NumberedRecurrence").child(start).child(Element::new("t:NumberOfOccurrences").text(&count.to_string()))
+        Element::new("t:NumberedRecurrence").child(start).child(Element::new("t:NumberOfOccurrences").text(&count.clamp(1, 999).to_string()))
     } else if let Some(until) = rule.until {
         Element::new("t:EndDateRecurrence").child(start).child(Element::new("t:EndDate").text(&until.iso()))
     } else {
         Element::new("t:NoEndRecurrence").child(start)
     };
-    Some(Element::new("t:Recurrence").child(pattern).child(range))
+    Element::new("t:Recurrence").child(pattern).child(range)
 }
 
-/// Why a change to a series is refused when its rule can't be said to an Exchange server as it is.
-pub const UNKEPT_REPEAT: &str = "it repeats in a way the server has no way of keeping";
-
-/// Whether a series' rule, counted from `first`, can be said to an Exchange server as it is.
-pub fn repeat_kept(rule: &Recurrence, first: Option<Date>) -> bool {
-    recurrence_element(rule, first).is_some()
+/// The weekdays of a rule, or the day of its first occurrence when it names none.
+fn weekdays(rule: &Recurrence, first: Date) -> String {
+    let days = if rule.by_day.is_empty() { vec![first.weekday()] } else { rule.by_day.clone() };
+    days.iter()
+        .take(7)
+        .map(|day| match day {
+            Weekday::Sun => "Sunday",
+            Weekday::Mon => "Monday",
+            Weekday::Tue => "Tuesday",
+            Weekday::Wed => "Wednesday",
+            Weekday::Thu => "Thursday",
+            Weekday::Fri => "Friday",
+            Weekday::Sat => "Saturday",
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-fn weekday_name(day: Weekday) -> &'static str {
-    WEEKDAYS.iter().find(|(_, known)| *known == day).map_or("Monday", |(name, _)| *name)
-}
-
-fn nth_name(nth: i8) -> Option<&'static str> {
+fn nth_name(nth: i8) -> &'static str {
     match nth {
-        1 => Some("First"),
-        2 => Some("Second"),
-        3 => Some("Third"),
-        4 => Some("Fourth"),
-        -1 => Some("Last"),
-        _ => None,
+        1 => "First",
+        2 => "Second",
+        3 => "Third",
+        4 => "Fourth",
+        -1 => "Last",
+        _ => "First",
     }
 }
 
-fn month_name(month: u8) -> Option<&'static str> {
-    MONTHS.get(usize::from(month).checked_sub(1)?).copied()
+fn month_name(month: u8) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        _ => "December",
+    }
 }
 
 /// `CreateItem` with one calendar item in `folder` (empty: the default calendar of `mailbox`, the
 /// account's own when that is empty).
 pub fn create_item(folder: &str, mailbox: &str, item: Element, send: bool) -> Element {
     let operation = Element::new("m:CreateItem").attr("SendMeetingInvitations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" });
-    let folder = Element::new("m:SavedItemFolderId").child(folder_element(folder, mailbox));
+    let folder = Element::new("m:SavedItemFolderId").child(folder_element(Kind::Calendar, folder, mailbox));
     operation.child(folder).child(Element::new("m:Items").child(item))
 }
 
-/// A calendar folder by its id; empty: the default calendar of `mailbox` (a shared mailbox's,
+/// A folder by its id; empty: the default folder of its kind in `mailbox` (a shared mailbox's,
 /// named by its address), or of the account's own when that is empty.
-fn folder_element(folder: &str, mailbox: &str) -> Element {
+fn folder_element(kind: Kind, folder: &str, mailbox: &str) -> Element {
     if !folder.is_empty() {
         return Element::new("t:FolderId").attr("Id", folder);
     }
-    let calendar = Element::new("t:DistinguishedFolderId").attr("Id", "calendar");
+    let distinguished = Element::new("t:DistinguishedFolderId").attr("Id", kind.default_folder());
     match mailbox.trim() {
-        "" => calendar,
-        address => calendar.child(Element::new("t:Mailbox").child(Element::new("t:EmailAddress").text(address))),
+        "" => distinguished,
+        address => distinguished.child(Element::new("t:Mailbox").child(Element::new("t:EmailAddress").text(address))),
     }
-}
-
-/// A contacts folder by its id; empty: the default contacts folder of `mailbox`, the account's
-/// own when that is empty.
-fn contacts_folder_element(folder: &str, mailbox: &str) -> Element {
-    if !folder.is_empty() {
-        return Element::new("t:FolderId").attr("Id", folder);
-    }
-    let contacts = Element::new("t:DistinguishedFolderId").attr("Id", "contacts");
-    match mailbox.trim() {
-        "" => contacts,
-        address => contacts.child(Element::new("t:Mailbox").child(Element::new("t:EmailAddress").text(address))),
-    }
-}
-
-/// `CreateItem` with one contact in `folder` (empty: the account's default contacts folder).
-pub fn create_contact(folder: &str, mailbox: &str, contact: &RemoteContact) -> Element {
-    let operation = Element::new("m:CreateItem").attr("SendMeetingInvitations", "SendToNone");
-    let folder = Element::new("m:SavedItemFolderId").child(contacts_folder_element(folder, mailbox));
-    operation.child(folder).child(Element::new("m:Items").child(contact_item(contact)))
-}
-
-/// The `t:Contact` element of a contact, whole: what the server has places for, in the order the
-/// schema has them. Entries beyond its places are left out here and kept on this computer
-/// ([`crate::contact_sync::ews_places`]).
-pub fn contact_item(contact: &RemoteContact) -> Element {
-    let places = mailcraft_model::contact_sync::ews_places(&contact.emails, &contact.phones, &contact.addresses, &contact.websites);
-    // `Body` and `Categories` are inherited item fields: a server that validates the schema wants
-    // them before the contact's own.
-    let mut item = Element::new("t:Contact");
-    if !contact.notes.trim().is_empty() {
-        item = item.child(Element::new("t:Body").attr("BodyType", "Text").text(&text(&contact.notes, MAX_TEXT)));
-    }
-    if let Some(list) = contact.categories.as_ref().filter(|list| !list.is_empty()) {
-        item = item.child(
-            list.iter()
-                .take(MAX_CATEGORIES)
-                .fold(Element::new("t:Categories"), |list, name| list.child(Element::new("t:String").text(&line(name, MAX_CATEGORY)))),
-        );
-    }
-    // The contact's own fields in the order the schema has them: the names, the ways to reach
-    // them, birthday and web page, then the rest of the labels.
-    item = item
-        .child(Element::new("t:DisplayName").text(&line(&contact.display_name, MAX_LINE)))
-        .child(Element::new("t:GivenName").text(&line(&contact.first, MAX_LINE)))
-        .child(Element::new("t:MiddleName").text(&line(&contact.middle, MAX_LINE)))
-        .child(Element::new("t:Nickname").text(&line(&contact.nickname, MAX_LINE)))
-        .child(Element::new("t:CompanyName").text(&line(&contact.company, MAX_LINE)));
-    if !places.emails.is_empty() {
-        item = item.child(places.emails.iter().fold(Element::new("t:EmailAddresses"), |list, (at, key)| match contact.emails.get(*at) {
-            Some(email) => list.child(Element::new("t:Entry").attr("Key", key).text(&line(&email.value, MAX_LINE))),
-            None => list,
-        }));
-    }
-    if !places.addresses.is_empty() {
-        item = item.child(places.addresses.iter().fold(Element::new("t:PhysicalAddresses"), |list, (at, key)| match contact.addresses.get(*at) {
-            Some(address) => list.child(address_entry(key, address)),
-            None => list,
-        }));
-    }
-    if !places.phones.is_empty() {
-        item = item.child(places.phones.iter().fold(Element::new("t:PhoneNumbers"), |list, (at, key)| match contact.phones.get(*at) {
-            Some(phone) => list.child(Element::new("t:Entry").attr("Key", key).text(&line(&phone.value, MAX_LINE))),
-            None => list,
-        }));
-    }
-    if let Some(day) = contact.birthday {
-        item = item.child(Element::new("t:Birthday").text(&format!("{}T00:00:00Z", day.iso())));
-    }
-    if let Some(site) = places.website.and_then(|at| contact.websites.get(at)) {
-        item = item.child(Element::new("t:BusinessHomePage").text(&line(site, MAX_LINE)));
-    }
-    item = item
-        .child(Element::new("t:Department").text(&line(&contact.department, MAX_LINE)))
-        .child(Element::new("t:JobTitle").text(&line(&contact.title, MAX_LINE)))
-        .child(Element::new("t:Surname").text(&line(&contact.last, MAX_LINE)));
-    item
-}
-
-/// One postal address of the dictionary, under its server key.
-fn address_entry(key: &str, address: &PostalAddress) -> Element {
-    Element::new("t:Entry")
-        .attr("Key", key)
-        .child(Element::new("t:Street").text(&text(&address.street, MAX_LINE)))
-        .child(Element::new("t:City").text(&line(&address.city, MAX_LINE)))
-        .child(Element::new("t:State").text(&line(&address.region, MAX_LINE)))
-        // The schema's order in an address entry: the country stands before the postal code.
-        .child(Element::new("t:CountryOrRegion").text(&line(&address.country, MAX_LINE)))
-        .child(Element::new("t:PostalCode").text(&line(&address.postal_code, MAX_LINE)))
-}
-
-/// The keys an Exchange server has for one contact's phone numbers.
-const PHONE_KEYS: &[&str] = &[
-    "BusinessPhone",
-    "BusinessPhone2",
-    "HomePhone",
-    "HomePhone2",
-    "MobilePhone",
-    "OtherTelephone",
-    "BusinessFax",
-    "HomeFax",
-    "OtherFax",
-    "Pager",
-    "AssistantPhone",
-    "CompanyMainPhone",
-    "CarPhone",
-    "Callback",
-    "Isdn",
-    "PrimaryPhone",
-    "RadioPhone",
-    "Telex",
-    "TtyTddPhone",
-];
-/// The keys an Exchange server has for one contact's e-mail addresses.
-const EMAIL_KEYS: &[&str] = &["EmailAddress1", "EmailAddress2", "EmailAddress3"];
-/// The keys an Exchange server has for one contact's postal addresses.
-const ADDRESS_KEYS: &[&str] = &["Business", "Home", "Other"];
-
-/// A `SetItemField` of one dictionary member, written through its indexed field URI. An empty
-/// value clears the member; an entry all of whose parts are empty doesn't stay on the server.
-fn set_indexed(uri: &str, index: &str, holder: Element) -> Element {
-    Element::new("t:SetItemField")
-        .child(Element::new("t:IndexedFieldURI").attr("FieldURI", uri).attr("FieldIndex", index))
-        .child(Element::new("t:Contact").child(holder))
-}
-
-/// The five parts of a postal address: the dictionary URI the server writes each under, and the
-/// element it is named in the entry.
-const ADDRESS_PARTS: [(&str, &str); 5] = [
-    ("contacts:PhysicalAddress:Street", "t:Street"),
-    ("contacts:PhysicalAddress:City", "t:City"),
-    ("contacts:PhysicalAddress:State", "t:State"),
-    ("contacts:PhysicalAddress:PostalCode", "t:PostalCode"),
-    ("contacts:PhysicalAddress:Country", "t:CountryOrRegion"),
-];
-
-/// `UpdateItem` of a contact, with only the fields the change names: a field it doesn't name is
-/// never written, so what another client put on the server between two reads stands. A field the
-/// owner emptied is cleared — but only one this side read from the server: a dictionary is
-/// rewritten whole from the places [`crate::contact_sync::ews_places`] gives, so a number the
-/// server never returned isn't cleared by an unrelated edit. Made to the version `change_key`
-/// names: `NeverOverwrite` holds the write to it, and a newer copy on the server is refused
-/// (`ErrorIrresolvableConflict`) rather than buried. `None` without a version to name.
-pub fn update_contact(
-    fields: &std::collections::BTreeSet<mailcraft_model::contact_sync::ContactField>,
-    contact: &RemoteContact,
-    id: &str,
-    change_key: &str,
-) -> Option<Element> {
-    if change_key.trim().is_empty() {
-        return None;
-    }
-    let places = mailcraft_model::contact_sync::ews_places(&contact.emails, &contact.phones, &contact.addresses, &contact.websites);
-    let mut updates = Element::new("t:Updates");
-    let mut put = |field: Element| updates = std::mem::take(&mut updates).child(field);
-    let named = |field: mailcraft_model::contact_sync::ContactField| fields.contains(&field);
-    let mut simple = |field: mailcraft_model::contact_sync::ContactField, uri: &str, name: &str, value: &str| {
-        if named(field) {
-            match value.trim().is_empty() {
-                true => put(delete_field(uri)),
-                false => put(set_field("t:Contact", uri, Element::new(name).text(&line(value, MAX_LINE)))),
-            }
-        }
-    };
-    simple(ContactField::DisplayName, "contacts:DisplayName", "t:DisplayName", &contact.display_name);
-    simple(ContactField::First, "contacts:GivenName", "t:GivenName", &contact.first);
-    simple(ContactField::Middle, "contacts:MiddleName", "t:MiddleName", &contact.middle);
-    simple(ContactField::Last, "contacts:Surname", "t:Surname", &contact.last);
-    simple(ContactField::Nickname, "contacts:Nickname", "t:Nickname", &contact.nickname);
-    simple(ContactField::Company, "contacts:CompanyName", "t:CompanyName", &contact.company);
-    simple(ContactField::Title, "contacts:JobTitle", "t:JobTitle", &contact.title);
-    simple(ContactField::Department, "contacts:Department", "t:Department", &contact.department);
-    if named(ContactField::Notes) {
-        match contact.notes.trim().is_empty() {
-            true => put(delete_field("item:Body")),
-            false => put(set_field("t:Contact", "item:Body", Element::new("t:Body").attr("BodyType", "Text").text(&text(&contact.notes, MAX_TEXT)))),
-        }
-    }
-    if named(ContactField::Categories) {
-        match &contact.categories {
-            // the server never said what its categories are: leave them as they are
-            None => {}
-            Some(list) if list.is_empty() => put(delete_field("item:Categories")),
-            Some(list) => put(set_field(
-                "t:Contact",
-                "item:Categories",
-                list.iter()
-                    .take(MAX_CATEGORIES)
-                    .fold(Element::new("t:Categories"), |list, name| list.child(Element::new("t:String").text(&line(name, MAX_CATEGORY)))),
-            )),
-        }
-    }
-    if named(ContactField::Birthday) {
-        match contact.birthday {
-            Some(day) => put(set_field("t:Contact", "contacts:Birthday", Element::new("t:Birthday").text(&format!("{}T00:00:00Z", day.iso())))),
-            None => put(delete_field("contacts:Birthday")),
-        }
-    }
-    if named(ContactField::Websites) {
-        match places.website.and_then(|at| contact.websites.get(at)).filter(|site| !site.trim().is_empty()) {
-            Some(site) => put(set_field("t:Contact", "contacts:BusinessHomePage", Element::new("t:BusinessHomePage").text(&line(site, MAX_LINE)))),
-            None => put(delete_field("contacts:BusinessHomePage")),
-        }
-    }
-    let email_holder =
-        |key: &str, value: &str| Element::new("t:EmailAddresses").child(Element::new("t:Entry").attr("Key", key).text(&line(value, MAX_LINE)));
-    let phone_holder =
-        |key: &str, value: &str| Element::new("t:PhoneNumbers").child(Element::new("t:Entry").attr("Key", key).text(&line(value, MAX_LINE)));
-    if named(ContactField::Emails) {
-        for (at, key) in &places.emails {
-            if let Some(email) = contact.emails.get(*at) {
-                put(set_indexed("contacts:EmailAddress", key, email_holder(key, &email.value)));
-            }
-        }
-        for key in EMAIL_KEYS {
-            if !places.emails.iter().any(|(_, place)| place == key) {
-                put(set_indexed("contacts:EmailAddress", key, email_holder(key, "")));
-            }
-        }
-    }
-    if named(ContactField::Phones) {
-        for (at, key) in &places.phones {
-            if let Some(phone) = contact.phones.get(*at) {
-                put(set_indexed("contacts:PhoneNumber", key, phone_holder(key, &phone.value)));
-            }
-        }
-        for key in PHONE_KEYS {
-            if !places.phones.iter().any(|(_, place)| place == key) {
-                put(set_indexed("contacts:PhoneNumber", key, phone_holder(key, "")));
-            }
-        }
-    }
-    if named(ContactField::Addresses) {
-        for (at, key) in &places.addresses {
-            let Some(address) = contact.addresses.get(*at) else { continue };
-            let parts =
-                [address.street.as_str(), address.city.as_str(), address.region.as_str(), address.postal_code.as_str(), address.country.as_str()];
-            for ((uri, element), value) in ADDRESS_PARTS.into_iter().zip(parts) {
-                let holder = Element::new("t:PhysicalAddresses")
-                    .child(Element::new("t:Entry").attr("Key", key).child(Element::new(element).text(&text(value, MAX_LINE))));
-                put(set_indexed(uri, key, holder));
-            }
-        }
-        for key in ADDRESS_KEYS {
-            if !places.addresses.iter().any(|(_, place)| place == key) {
-                for (uri, element) in ADDRESS_PARTS {
-                    let holder = Element::new("t:PhysicalAddresses").child(Element::new("t:Entry").attr("Key", key).child(Element::new(element)));
-                    put(set_indexed(uri, key, holder));
-                }
-            }
-        }
-    }
-    let item_id = Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key.trim());
-    Some(
-        Element::new("m:UpdateItem")
-            .attr("ConflictResolution", "NeverOverwrite")
-            .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(item_id).child(updates))),
-    )
 }
 
 /// A `SetItemField` of the item's own type.
@@ -1688,8 +1294,7 @@ fn delete_field(uri: &str) -> Element {
 /// `UpdateItem` of an event, with only the fields the upload says (`None` leaves a field as the
 /// server has it), made to the version `change_key` names: a server that has a newer one refuses
 /// it (`ErrorIrresolvableConflict`, `NeverOverwrite`) rather than lose what was changed there. `None` when there is
-/// no such version to name: nothing is overwritten blind; nor is a rule the server can't keep as
-/// it is ([`repeat_kept`], which the caller asks first to say why).
+/// no such version to name: nothing is overwritten blind.
 pub fn update_event(fields: &mailcraft_model::remote::EventFields, id: &str, change_key: &str, send: bool, zone: &str) -> Option<Element> {
     if change_key.trim().is_empty() {
         return None;
@@ -1734,7 +1339,7 @@ pub fn update_event(fields: &mailcraft_model::remote::EventFields, id: &str, cha
     if let Some(repeat) = &fields.repeat {
         match &repeat.rule {
             // (Counted from the first day the series has here, whether its time changed or not.)
-            Some(rule) => put(set("calendar:Recurrence", recurrence_element(rule, Some(repeat.first))?)),
+            Some(rule) => put(set("calendar:Recurrence", recurrence_element(rule, Some(repeat.first)))),
             None => put(delete_field("calendar:Recurrence")),
         }
     }
@@ -1763,7 +1368,10 @@ pub fn update_event(fields: &mailcraft_model::remote::EventFields, id: &str, cha
     let item_id = Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key.trim());
     Some(
         Element::new("m:UpdateItem")
-            .attr("ConflictResolution", "NeverOverwrite")
+            // (Only while the server still has the version the change was made on; without a key
+            // — a creation, or the owner's own choice over the server's copy — whatever version
+            // is there.)
+            .attr("ConflictResolution", if change_key.trim().is_empty() { "AlwaysOverwrite" } else { "NeverOverwrite" })
             .attr("SendMeetingInvitationsOrCancellations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" })
             .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(item_id).child(updates))),
     )
@@ -1793,6 +1401,20 @@ pub fn saved(reply: &Reply, operation: &str) -> Result<(String, String), Error> 
     item_id(item).ok_or(Error::Unexpected)
 }
 
+/// What an `UpdateItem` answer says: that it was done, and the item's new version when the server
+/// gives one ([`saved`] needs an item in it, which an update the server gave nothing back for has
+/// not). A conflict or a refusal is the error it names.
+pub fn updated(reply: &Reply) -> Result<(String, String), Error> {
+    let messages = reply.messages("UpdateItem")?;
+    let [message] = messages.as_slice() else { return Err(Error::Unexpected) };
+    let node = message.ok()?;
+    let Some(items) = node.child_in(MESSAGES, "Items") else { return Ok((String::new(), String::new())) };
+    match items.children.iter().find(|c| *c.namespace == *TYPES) {
+        Some(item) => item_id(item).ok_or(Error::Unexpected),
+        None => Ok((String::new(), String::new())),
+    }
+}
+
 /// Check the single response to a write that need not return an item.
 pub fn acknowledged(reply: &Reply, operation: &str) -> Result<(), Error> {
     let messages = reply.messages(operation)?;
@@ -1803,6 +1425,364 @@ pub fn acknowledged(reply: &Reply, operation: &str) -> Result<(), Error> {
 /// Whether a `DeleteItem` answer says it was done.
 pub fn deleted(reply: &Reply) -> Result<(), Error> {
     acknowledged(reply, "DeleteItem")
+}
+
+// ---- what goes up ----
+
+/// What is sent as one item.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ItemUp {
+    /// A calendar item.
+    Event(Box<RemoteEvent>),
+    /// A contact.
+    Contact(Box<RemoteContact>),
+    /// A to-do.
+    Task(Box<RemoteTask>),
+}
+
+impl std::fmt::Debug for ItemUp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Event(_) => "ItemUp::Event(..)",
+            Self::Contact(_) => "ItemUp::Contact(..)",
+            Self::Task(_) => "ItemUp::Task(..)",
+        })
+    }
+}
+
+/// The `t:Contact` element of a contact: the whole of it, for a new one or a change.
+pub fn contact_item(contact: &RemoteContact) -> Element {
+    let mut item = Element::new("t:Contact")
+        .child(Element::new("t:DisplayName").text(&line(&contact.display_name, MAX_LINE)))
+        .child(Element::new("t:GivenName").text(&line(&contact.first, MAX_LINE)))
+        .child(Element::new("t:MiddleName").text(&line(&contact.middle, MAX_LINE)))
+        .child(Element::new("t:Surname").text(&line(&contact.last, MAX_LINE)))
+        .child(Element::new("t:Nickname").text(&line(&contact.nickname, MAX_LINE)))
+        .child(Element::new("t:CompanyName").text(&line(&contact.company, MAX_LINE)))
+        .child(Element::new("t:JobTitle").text(&line(&contact.title, MAX_LINE)))
+        .child(Element::new("t:Department").text(&line(&contact.department, MAX_LINE)));
+    if !contact.notes.trim().is_empty() {
+        item = item.child(Element::new("t:Body").attr("BodyType", "Text").text(&text(&contact.notes, MAX_TEXT)));
+    }
+    if !contact.emails.is_empty() {
+        item = item.child(contact.emails.iter().take(3).enumerate().fold(Element::new("t:EmailAddresses"), |list, (n, entry)| {
+            let key = match n {
+                0 => "EmailAddress1",
+                1 => "EmailAddress2",
+                _ => "EmailAddress3",
+            };
+            list.child(Element::new("t:Entry").attr("Key", key).text(&line(&entry.value, MAX_LINE)))
+        }));
+    }
+    if !contact.phones.is_empty() {
+        item = item.child(contact.phones.iter().take(MAX_ENTRIES).fold(Element::new("t:PhoneNumbers"), |list, entry| {
+            let key = match entry.label.to_ascii_lowercase().as_str() {
+                "business" | "work" => "BusinessPhone",
+                "home" => "HomePhone",
+                "mobile" | "cell" => "MobilePhone",
+                "business fax" => "BusinessFax",
+                "home fax" => "HomeFax",
+                "pager" => "Pager",
+                "assistant" => "AssistantPhone",
+                "company" => "CompanyMainPhone",
+                _ => "OtherTelephone",
+            };
+            list.child(Element::new("t:Entry").attr("Key", key).text(&line(&entry.value, MAX_LINE)))
+        }));
+    }
+    let with_addresses: Vec<_> = contact.addresses.iter().take(MAX_ENTRIES).collect();
+    if !with_addresses.is_empty() {
+        item = item.child(with_addresses.into_iter().fold(Element::new("t:PhysicalAddresses"), |list, address| {
+            let key = match address.label.to_ascii_lowercase().as_str() {
+                "business" | "work" => "Business",
+                "home" => "Home",
+                _ => "Other",
+            };
+            list.child(
+                Element::new("t:Entry")
+                    .attr("Key", key)
+                    .child(Element::new("t:Street").text(&text(&address.street, MAX_LINE)))
+                    .child(Element::new("t:City").text(&line(&address.city, MAX_LINE)))
+                    .child(Element::new("t:State").text(&line(&address.region, MAX_LINE)))
+                    .child(Element::new("t:PostalCode").text(&line(&address.postal_code, MAX_LINE)))
+                    .child(Element::new("t:CountryOrRegion").text(&line(&address.country, MAX_LINE))),
+            )
+        }));
+    }
+    if let Some(site) = contact.websites.first().filter(|site| !site.trim().is_empty()) {
+        item = item.child(Element::new("t:BusinessHomePage").text(&line(site, MAX_LINE)));
+    }
+    if let Some(day) = contact.birthday {
+        item = item.child(Element::new("t:Birthday").text(&format!("{}T00:00:00Z", day.iso())));
+    }
+    item
+}
+
+/// The `t:Task` element of a to-do.
+pub fn task_item(task: &RemoteTask) -> Element {
+    let mut item = Element::new("t:Task")
+        .child(Element::new("t:Subject").text(&line(&task.title, MAX_LINE)))
+        .child(Element::new("t:Body").attr("BodyType", "Text").text(&text(&task.notes, MAX_TEXT)));
+    if let Some(start) = task.start {
+        item = item.child(Element::new("t:StartDate").text(&format!("{}T00:00:00Z", start.iso())));
+    }
+    if let Some(due) = task.due {
+        item = item.child(Element::new("t:DueDate").text(&format!("{}T00:00:00Z", due.iso())));
+    }
+    match task.completed {
+        Some(when) => {
+            item = item
+                .child(Element::new("t:Status").text("Completed"))
+                .child(Element::new("t:PercentComplete").text("100"))
+                .child(Element::new("t:IsComplete").text("true"))
+                .child(Element::new("t:CompleteDate").text(&mailcraft_time::format_iso_utc(when)));
+        }
+        None => {
+            item = item.child(Element::new("t:Status").text("NotStarted")).child(Element::new("t:PercentComplete").text("0"));
+        }
+    }
+    let importance = match task.importance {
+        Importance::Low => "Low",
+        Importance::Normal => "Normal",
+        Importance::High => "High",
+    };
+    item = item.child(Element::new("t:Importance").text(importance));
+    if !task.categories.is_empty() {
+        item = item.child(
+            task.categories
+                .iter()
+                .take(MAX_CATEGORIES)
+                .fold(Element::new("t:Categories"), |list, name| list.child(Element::new("t:String").text(&line(name, MAX_CATEGORY)))),
+        );
+    }
+    if let Some(when) = task.reminder {
+        item = item
+            .child(Element::new("t:ReminderIsSet").text("true"))
+            .child(Element::new("t:ReminderDueBy").text(&mailcraft_time::format_iso_utc(when)));
+    }
+    item
+}
+
+/// `CreateItem` with one item in `folder` (`None`: the server's default folder for its kind).
+pub fn create_item_of_kind(kind: Kind, folder: Option<&str>, item: Element, send: bool) -> Element {
+    let mut operation = Element::new("m:CreateItem");
+    if kind == Kind::Calendar {
+        operation = operation.attr("SendMeetingInvitations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" });
+    }
+    let folder = folder.map_or_else(
+        || Element::new("m:SavedItemFolderId").child(Element::new("t:DistinguishedFolderId").attr("Id", default_folder(kind))),
+        |id| Element::new("m:SavedItemFolderId").child(Element::new("t:FolderId").attr("Id", id)),
+    );
+    operation.child(folder).child(Element::new("m:Items").child(item))
+}
+
+/// The field URI a child element of an item is set through.
+fn field_uri(kind: Kind, name: &str) -> Option<&'static str> {
+    let uri = match (kind, name) {
+        (_, "Subject") => "item:Subject",
+        (_, "Body") => "item:Body",
+        (_, "Importance") => "item:Importance",
+        (_, "Categories") => "item:Categories",
+        (_, "ReminderIsSet") => "item:ReminderIsSet",
+        (Kind::Calendar, "Start") => "calendar:Start",
+        (Kind::Calendar, "End") => "calendar:End",
+        (Kind::Calendar, "IsAllDayEvent") => "calendar:IsAllDayEvent",
+        (Kind::Calendar, "Location") => "calendar:Location",
+        (Kind::Calendar, "LegacyFreeBusyStatus") => "calendar:LegacyFreeBusyStatus",
+        (Kind::Calendar, "Sensitivity") => "item:Sensitivity",
+        (Kind::Calendar, "ReminderMinutesBeforeStart") => "item:ReminderMinutesBeforeStart",
+        (Kind::Calendar, "IsResponseRequested") => "calendar:IsResponseRequested",
+        (Kind::Calendar, "AllowNewTimeProposal") => "calendar:AllowNewTimeProposal",
+        (Kind::Calendar, "RequiredAttendees") => "calendar:RequiredAttendees",
+        (Kind::Calendar, "OptionalAttendees") => "calendar:OptionalAttendees",
+        (Kind::Calendar, "StartTimeZone") => "calendar:StartTimeZone",
+        (Kind::Calendar, "EndTimeZone") => "calendar:EndTimeZone",
+        (Kind::Calendar, "Recurrence") => "calendar:Recurrence",
+        (Kind::Contacts, "DisplayName") => "contacts:DisplayName",
+        (Kind::Contacts, "GivenName") => "contacts:GivenName",
+        (Kind::Contacts, "MiddleName") => "contacts:MiddleName",
+        (Kind::Contacts, "Surname") => "contacts:Surname",
+        (Kind::Contacts, "Nickname") => "contacts:Nickname",
+        (Kind::Contacts, "CompanyName") => "contacts:CompanyName",
+        (Kind::Contacts, "JobTitle") => "contacts:JobTitle",
+        (Kind::Contacts, "Department") => "contacts:Department",
+        (Kind::Contacts, "EmailAddresses") => "contacts:EmailAddresses",
+        (Kind::Contacts, "PhoneNumbers") => "contacts:PhoneNumbers",
+        (Kind::Contacts, "PhysicalAddresses") => "contacts:PhysicalAddresses",
+        (Kind::Contacts, "BusinessHomePage") => "contacts:BusinessHomePage",
+        (Kind::Contacts, "Birthday") => "contacts:Birthday",
+        (Kind::Tasks, "StartDate") => "task:StartDate",
+        (Kind::Tasks, "DueDate") => "task:DueDate",
+        (Kind::Tasks, "Status") => "task:Status",
+        (Kind::Tasks, "PercentComplete") => "task:PercentComplete",
+        (Kind::Tasks, "IsComplete") => "task:IsComplete",
+        (Kind::Tasks, "CompleteDate") => "task:CompleteDate",
+        (Kind::Tasks, "ReminderDueBy") => "item:ReminderDueBy",
+        _ => return None,
+    };
+    Some(uri)
+}
+
+/// The fields that are cleared when an item's whole state doesn't name them.
+fn clearable(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Calendar => &[
+            "Sensitivity",
+            "ReminderIsSet",
+            "ReminderMinutesBeforeStart",
+            "RequiredAttendees",
+            "OptionalAttendees",
+            "Recurrence",
+            "StartTimeZone",
+            "EndTimeZone",
+        ],
+        Kind::Contacts => &["EmailAddresses", "PhoneNumbers", "PhysicalAddresses", "BusinessHomePage", "Birthday"],
+        Kind::Tasks => &["StartDate", "DueDate", "CompleteDate", "Categories", "ReminderIsSet", "ReminderDueBy"],
+    }
+}
+
+/// `UpdateItem` of an item, with the whole of what the item is now set.
+pub fn update_item(kind: Kind, item: &ItemUp, id: &str, change_key: &str, send: bool, zone: &str) -> Element {
+    let mut operation = Element::new("m:UpdateItem");
+    if kind == Kind::Calendar {
+        operation = operation.attr("SendMeetingInvitationsOrCancellations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" });
+    }
+    let item_id = match change_key.trim().is_empty() {
+        true => Element::new("t:ItemId").attr("Id", id),
+        false => Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key),
+    };
+    let holder = match kind {
+        Kind::Calendar => "t:CalendarItem",
+        Kind::Contacts => "t:Contact",
+        Kind::Tasks => "t:Task",
+    };
+    let full = match item {
+        ItemUp::Event(event) => calendar_item(event, zone, None),
+        ItemUp::Contact(contact) => contact_item(contact),
+        ItemUp::Task(task) => task_item(task),
+    };
+    let mut updates = Element::new("t:Updates");
+    let mut named: Vec<&str> = Vec::new();
+    for part in full.parts() {
+        let Some(uri) = field_uri(kind, part.name().trim_start_matches("t:")) else { continue };
+        named.push(part.name().trim_start_matches("t:"));
+        updates = updates.child(
+            Element::new("t:SetItemField").child(Element::new("t:FieldURI").attr("FieldURI", uri)).child(Element::new(holder).child(part.clone())),
+        );
+    }
+    for name in clearable(kind) {
+        if named.contains(name) {
+            continue;
+        }
+        if let Some(uri) = field_uri(kind, name) {
+            updates = updates.child(Element::new("t:DeleteItemField").child(Element::new("t:FieldURI").attr("FieldURI", uri)));
+        }
+    }
+    let change = Element::new("t:ItemChange").child(item_id).child(updates);
+    // (Only while the server still has the version the change was made on; without a key — a
+    // creation, or the owner's own choice over the server's copy — whatever version is there.)
+    operation
+        .attr("ConflictResolution", if change_key.trim().is_empty() { "AlwaysOverwrite" } else { "NeverOverwrite" })
+        .child(Element::new("m:ItemChanges").child(change))
+}
+
+fn default_folder(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Calendar => "calendar",
+        Kind::Contacts => "contacts",
+        Kind::Tasks => "tasks",
+    }
+}
+
+/// `UpdateItem` of a to-do, with only what `patch` says (`None` leaves a field as the server has
+/// it).
+pub fn update_task(patch: &mailcraft_model::TaskPatch, id: &str, change_key: &str) -> Element {
+    let mut updates = Element::new("t:Updates");
+    let mut put = |field: Element| updates = std::mem::take(&mut updates).child(field);
+    if let Some(title) = &patch.title {
+        put(set_field("t:Task", "item:Subject", Element::new("t:Subject").text(&line(title, MAX_LINE))));
+    }
+    if let Some(notes) = &patch.notes {
+        put(set_field("t:Task", "item:Body", Element::new("t:Body").attr("BodyType", "Text").text(&text(notes, MAX_TEXT))));
+    }
+    for (field, name, uri) in [(patch.start, "t:StartDate", "task:StartDate"), (patch.due, "t:DueDate", "task:DueDate")] {
+        match field {
+            Some(Some(day)) => put(set_field("t:Task", uri, Element::new(name).text(&format!("{}T00:00:00Z", day.iso())))),
+            Some(None) => put(delete_field(uri)),
+            None => {}
+        }
+    }
+    if let Some(completed) = patch.completed {
+        match completed {
+            Some(when) => {
+                put(set_field("t:Task", "task:Status", Element::new("t:Status").text("Completed")));
+                put(set_field("t:Task", "task:PercentComplete", Element::new("t:PercentComplete").text("100")));
+                put(set_field("t:Task", "task:IsComplete", Element::new("t:IsComplete").text("true")));
+                put(set_field("t:Task", "task:CompleteDate", Element::new("t:CompleteDate").text(&mailcraft_time::format_iso_utc(when))));
+            }
+            None => {
+                put(set_field("t:Task", "task:Status", Element::new("t:Status").text("NotStarted")));
+                put(set_field("t:Task", "task:PercentComplete", Element::new("t:PercentComplete").text("0")));
+                put(set_field("t:Task", "task:IsComplete", Element::new("t:IsComplete").text("false")));
+                put(delete_field("task:CompleteDate"));
+            }
+        }
+    }
+    if let Some(importance) = patch.importance {
+        let name = match importance {
+            Importance::Low => "Low",
+            Importance::Normal => "Normal",
+            Importance::High => "High",
+        };
+        put(set_field("t:Task", "item:Importance", Element::new("t:Importance").text(name)));
+    }
+    if let Some(categories) = &patch.categories {
+        if categories.is_empty() {
+            put(delete_field("item:Categories"));
+        } else {
+            put(set_field(
+                "t:Task",
+                "item:Categories",
+                categories
+                    .iter()
+                    .take(MAX_CATEGORIES)
+                    .fold(Element::new("t:Categories"), |list, name| list.child(Element::new("t:String").text(&line(name, MAX_CATEGORY)))),
+            ));
+        }
+    }
+    if let Some(reminder) = patch.reminder {
+        match reminder {
+            Some(when) => {
+                put(set_field("t:Task", "item:ReminderIsSet", Element::new("t:ReminderIsSet").text("true")));
+                put(set_field("t:Task", "item:ReminderDueBy", Element::new("t:ReminderDueBy").text(&mailcraft_time::format_iso_utc(when))));
+            }
+            None => {
+                put(delete_field("item:ReminderIsSet"));
+                put(delete_field("item:ReminderDueBy"));
+            }
+        }
+    }
+    let item_id = match change_key.trim().is_empty() {
+        true => Element::new("t:ItemId").attr("Id", id),
+        false => Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key),
+    };
+    Element::new("m:UpdateItem")
+        .attr("ConflictResolution", "AlwaysOverwrite")
+        .child(Element::new("m:ItemChanges").child(Element::new("t:ItemChange").child(item_id).child(updates)))
+}
+
+/// `DeleteItem` of an item: to Deleted Items, or (a calendar item) with a cancellation.
+pub fn delete_item_of_kind(kind: Kind, id: &str, change_key: &str, send: bool, soft: bool) -> Element {
+    let delete_type = if soft { "SoftDelete" } else { "MoveToDeletedItems" };
+    let mut operation = Element::new("m:DeleteItem").attr("DeleteType", delete_type);
+    if kind == Kind::Calendar {
+        operation = operation.attr("SendMeetingCancellations", if send { "SendToAllAndSaveCopy" } else { "SendToNone" });
+    }
+    let item_id = match change_key.trim().is_empty() {
+        true => Element::new("t:ItemId").attr("Id", id),
+        false => Element::new("t:ItemId").attr("Id", id).attr("ChangeKey", change_key),
+    };
+    operation.child(Element::new("m:ItemIds").child(item_id))
 }
 
 /// The response the owner makes to somebody else's invitation.
@@ -1865,18 +1845,9 @@ pub fn read_uid(reply: &Reply) -> Result<(String, String), Error> {
 /// `GetItem` of an item's notes and people, as plain text: whether they can be written back
 /// ([`not_kept_whole`]).
 pub fn get_kept(id: &str) -> Element {
-    get_plain(id, &["item:Body", "calendar:RequiredAttendees", "calendar:OptionalAttendees"])
-}
-
-/// `GetItem` of a contact's notes, as plain text: whether they can be written back
-/// ([`read_kept`] with notes only).
-pub fn get_notes(id: &str) -> Element {
-    get_plain(id, &["item:Body"])
-}
-
-/// `GetItem` of an item's `fields`, its body as plain text.
-fn get_plain(id: &str, fields: &[&str]) -> Element {
-    let fields = fields.iter().fold(Element::new("t:AdditionalProperties"), |list, uri| list.child(Element::new("t:FieldURI").attr("FieldURI", uri)));
+    let fields = ["item:Body", "calendar:RequiredAttendees", "calendar:OptionalAttendees"]
+        .iter()
+        .fold(Element::new("t:AdditionalProperties"), |list, uri| list.child(Element::new("t:FieldURI").attr("FieldURI", uri)));
     Element::new("m:GetItem")
         .child(
             Element::new("m:ItemShape")
@@ -1908,7 +1879,3 @@ pub fn answered(reply: &Reply) -> Result<Option<(String, String)>, Error> {
 #[cfg(test)]
 #[path = "directory_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "recurrence_tests.rs"]
-mod recurrence_tests;

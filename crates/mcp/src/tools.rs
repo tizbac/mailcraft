@@ -259,11 +259,13 @@ pub(crate) const NAMING_PARAMS: &[&str] = &[
     "gone",
     "id",
     "ids",
+    "href",
     "value",
     "zone",
     "group",
     "label",
     "secondLabel",
+    "addressBook",
     // People, addresses and the lists they are on.
     "to",
     "cc",

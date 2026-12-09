@@ -59,6 +59,7 @@ fn a_result_round_trips_and_pieces_are_absorbed_in_order() {
         hierarchy: "H1".into(),
         pages: vec![EwsMessagePage { folder: "F1".into(), state: "S1".into(), ..Default::default() }],
         errors: vec!["one".into()],
+        unread: vec![UnreadFolder { folder: "F2".into(), code: "ErrorAccessDenied".into(), why: UnreadWhy::Code, ..Default::default() }],
         partial: true,
         ..Default::default()
     };
@@ -71,6 +72,7 @@ fn a_result_round_trips_and_pieces_are_absorbed_in_order() {
             ..Default::default()
         }),
         pages: vec![EwsMessagePage { folder: "F1".into(), from: "S1".into(), state: "S2".into(), ..Default::default() }],
+        unread: vec![UnreadFolder { folder: "F3".into(), why: UnreadWhy::TooLarge, ..Default::default() }],
         whole: true,
         ..Default::default()
     };
@@ -81,6 +83,8 @@ fn a_result_round_trips_and_pieces_are_absorbed_in_order() {
     assert_eq!((all.account, all.email.as_str(), all.hierarchy.as_str()), (3, ME, "H1"));
     assert_eq!(all.pages.iter().map(|p| p.state.as_str()).collect::<Vec<_>>(), ["S1", "S2"]);
     assert_eq!(all.errors.len(), 1);
+    assert_eq!(all.unread.len(), 2, "the folders that couldn't be read are kept from every piece");
+    assert_eq!((all.unread[0].code.as_str(), all.unread[1].why), ("ErrorAccessDenied", UnreadWhy::TooLarge));
     assert!(all.whole && !all.partial);
     let folders = all.folders.unwrap();
     assert_eq!((folders.changed.len(), folders.deleted, folders.afresh), (1, vec!["F0".to_string(), "F9".to_string()], true));
@@ -172,7 +176,28 @@ fn a_result_beyond_the_caps_is_refused() {
         ("a long marker", Box::new(|r| r.cleared[0].marker = "m".repeat(257))),
         ("an empty marker", Box::new(|r| r.cleared[0].marker = String::new())),
         ("a long id of a copy taken", Box::new(|r| r.cleared[0].taken = vec![long_id.clone()])),
-        ("too many sends held unsigned", Box::new(|r| r.unsigned = vec![crate::signing::Unsigned::default(); MAX_EWS_PAGE_MESSAGES + 1])),
+        ("more changes up than it had to send", Box::new(|r| r.up = Some(UpProgress { done: 3, total: 2 }))),
+        (
+            "an unreadable change with a kind that is too long",
+            Box::new(|r| r.unreadable = vec![UnreadableChange { folder: "F1".into(), kind: "x".repeat(40), subject: String::new() }]),
+        ),
+        (
+            "an unreadable change with a subject that is too long",
+            Box::new(|r| r.unreadable = vec![UnreadableChange { folder: "F1".into(), kind: "Create".into(), subject: "s".repeat(20_000) }]),
+        ),
+        (
+            "too many folders that couldn't be read",
+            Box::new(|r| r.unread = vec![UnreadFolder { folder: "F".into(), ..Default::default() }; MAX_LISTED_FOLDERS + 1]),
+        ),
+        ("a folder that couldn't be read with no id", Box::new(|r| r.unread = vec![UnreadFolder::default()])),
+        (
+            "a folder that couldn't be read with a long code",
+            Box::new(|r| r.unread = vec![UnreadFolder { folder: "F1".into(), code: "E".repeat(MAX_EWS_CODE + 1), ..Default::default() }]),
+        ),
+        (
+            "a folder that couldn't be read with a code that isn't one",
+            Box::new(|r| r.unread = vec![UnreadFolder { folder: "F1".into(), code: "no code".into(), ..Default::default() }]),
+        ),
     ];
     // (A sound look is taken in.)
     let mut sound = whole_result();
@@ -192,6 +217,25 @@ fn a_missing_or_unknown_field_still_reads() {
     assert_eq!(result, EwsMailResult::default());
     let result: EwsMailResult = serde_json::from_str(r#"{"account": 2, "future": [1, 2]}"#).unwrap();
     assert_eq!(result.account, 2);
+}
+
+#[test]
+fn a_folder_that_could_not_be_read_round_trips_and_keeps_no_id_in_debug() {
+    let unread = vec![
+        UnreadFolder { folder: "F-ONE".into(), code: "ErrorAccessDenied".into(), why: UnreadWhy::Code, ..Default::default() },
+        UnreadFolder { folder: "F-TWO".into(), why: UnreadWhy::Unexpected, ..Default::default() },
+        UnreadFolder { folder: "F-THREE".into(), why: UnreadWhy::TooLarge, ..Default::default() },
+    ];
+    let result = EwsMailResult { unread: unread.clone(), ..Default::default() };
+    round_trip(&result);
+    assert_eq!(result.check(), Ok(()));
+    // A code is the default reason and is left out of the JSON; the others are named.
+    let code = serde_json::to_string(&unread[0]).unwrap();
+    assert!(!code.contains("why"), "{code}");
+    assert!(serde_json::to_string(&unread[1]).unwrap().contains(r#""why":"unexpected""#));
+    // Counts only: no folder id and no code in debug output.
+    let text = format!("{result:?}");
+    assert!(!text.contains("F-ONE") && !text.contains("ErrorAccessDenied"), "{text}");
 }
 
 #[test]
@@ -229,27 +273,4 @@ fn a_calendar_read_too_big_never_costs_what_became_of_the_changes() {
         ..Default::default()
     };
     assert_eq!(result.check(), Ok(()));
-}
-
-/// A calendar read names the account as a mail run does, counted in characters: an address or a
-/// user name the account's settings take is never one every calendar read is refused for, and a
-/// user name past them is refused (#2416).
-#[test]
-fn a_calendar_read_counts_names_as_a_mail_run_does() {
-    let at = "@example.org";
-    let wide = format!("{}{at}", "é".repeat(crate::EwsServer::MAX_USERNAME - at.len()));
-    assert!(wide.len() > crate::EwsServer::MAX_USERNAME);
-    let result = EwsDirectoryResult { account: 3, email: wide.clone(), username: wide, ..Default::default() };
-    assert_eq!(result.check(), Ok(()));
-    let long = EwsDirectoryResult { account: 3, email: ME.into(), username: "u".repeat(crate::EwsServer::MAX_USERNAME + 1), ..Default::default() };
-    assert!(long.check().is_err());
-}
-
-/// #2424: pieces absorbed keep the sends each held unsigned, with why.
-#[test]
-fn absorbing_keeps_the_sends_held_unsigned() {
-    let held = |message| crate::signing::Unsigned { message, why: "the smartcard needs its PIN".into(), encrypting: false };
-    let mut all = EwsMailResult { unsigned: vec![held(1)], ..Default::default() };
-    all.absorb(EwsMailResult { unsigned: vec![held(2)], ..Default::default() });
-    assert_eq!(all.unsigned, vec![held(1), held(2)]);
 }

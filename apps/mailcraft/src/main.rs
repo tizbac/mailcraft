@@ -276,10 +276,24 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.0.ui(ui);
-        // Messages dragged out of the window become `.eml` files wherever they are let go.
+        // Messages dragged out of the window become files wherever they are let go: `.eml` or
+        // `.msg` as File › Options chooses, an attachment's chip its file (#126).
         #[cfg(target_os = "windows")]
         if let Some(out) = self.0.take_drag_out(ui.ctx()) {
             drag_out::start(frame, out);
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(out) = self.0.take_drag_out(ui.ctx()) {
+            // The system's own drag carries the files: XDND, or on Wayland the compositor's with
+            // the icon it draws (#1183's tray client and this tree's Wayland side). The folder
+            // waits for the next drag or the quit while the drop target may still be copying
+            // from it (Wayland's drag is over when it starts).
+            let started = self.0.services.drag_out.as_ref().is_some_and(|start| start(&out.files).is_ok());
+            if started {
+                mailcraft_ui_egui::drag_out::defer(out.folder);
+            } else if let Err(e) = out.remove() {
+                log::warn!("a drag out's files couldn't be taken away from the temporary folder: {e}");
+            }
         }
         self.3.show(frame);
         open_pages(ui.ctx(), frame);
@@ -288,6 +302,8 @@ impl eframe::App for App {
         // Mail a drag out left in the temporary folder, if the system was still holding it.
         #[cfg(target_os = "windows")]
         mailcraft_ui_egui::drag_out::sweep();
+        // The files of the last drag out, if the drop target was still copying them at the end.
+        self.0.clear_drag_scratch();
         // A window closed while its mailbox was still opening has nothing to save (#519).
         if !self.0.is_opening() {
             save_prefs(&self.0);
@@ -638,6 +654,16 @@ fn google_client_secret() -> String {
     let built_in = option_env!("MAILCRAFT_GOOGLE_CLIENT_SECRET").unwrap_or_default();
     let secret = std::env::var("MAILCRAFT_GOOGLE_CLIENT_SECRET").unwrap_or_else(|_| built_in.into());
     if secret.len() <= 512 && secret.bytes().all(|b| b.is_ascii_graphic()) { secret } else { String::new() }
+}
+
+/// The host of an `https://` origin, as the calendar search takes one: no scheme, no port.
+fn host_of(server: &str) -> String {
+    let rest = server.trim().strip_prefix("https://").unwrap_or(server.trim());
+    let authority = rest.split('/').next().unwrap_or("");
+    match authority.rsplit_once(':') {
+        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host.to_string(),
+        _ => authority.to_string(),
+    }
 }
 
 /// Open one of the provider's pages in the system's browser: whether a browser could be started.
@@ -1238,11 +1264,58 @@ fn auto_replies_job(job: mailcraft_ui_egui::auto_replies::AutoRepliesJob) -> mai
 /// mail servers, checking an account, asking whether a new version is out), each on a background
 /// thread; and the credential store.
 /// `kept_pictures` is where downloaded pictures are kept between runs, when they are.
+#[cfg(target_os = "linux")]
 fn services(
     file_dialog: file_dialogs::Hook,
     ctx: egui::Context,
     kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
     updates: Option<&HostUpdates>,
+    wayland_dnd: Option<mailcraft_drag_out::wayland::Drag>,
+) -> Services {
+    let drag_out = drag_out(wayland_dnd);
+    build_services(file_dialog, ctx, kept_pictures, updates, drag_out)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn services(
+    file_dialog: file_dialogs::Hook,
+    ctx: egui::Context,
+    kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
+    updates: Option<&HostUpdates>,
+) -> Services {
+    let drag_out = drag_out(None);
+    build_services(file_dialog, ctx, kept_pictures, updates, drag_out)
+}
+
+/// Dragging files out of the window: on Wayland the compositor's own drag, which also draws the
+/// icon it is given beside the pointer; elsewhere the platform's own (X11's XDND, Windows' shell
+/// data object).
+fn drag_out(
+    #[cfg(target_os = "linux")] wayland_dnd: Option<mailcraft_drag_out::wayland::Drag>,
+    #[cfg(not(target_os = "linux"))] _no_wayland: Option<()>,
+) -> Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>> {
+    #[cfg(target_os = "linux")]
+    if let Some(dnd) = wayland_dnd {
+        let start: Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>> = Box::new(move |paths| {
+            log::info!("drag: handing {} file(s) to the Wayland compositor", paths.len());
+            dnd.start_drag(paths);
+            Ok(())
+        });
+        return Some(start);
+    }
+    let start: Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>> = Box::new(|paths| {
+        log::info!("drag: handing {} file(s) to the platform", paths.len());
+        mailcraft_drag_out::start_drag(paths).inspect_err(|why| log::warn!("drag: {why}"))
+    });
+    Some(start)
+}
+
+fn build_services(
+    file_dialog: file_dialogs::Hook,
+    ctx: egui::Context,
+    kept_pictures: Option<std::sync::Arc<picture_cache::Cache>>,
+    updates: Option<&HostUpdates>,
+    drag_out: Option<Box<dyn Fn(&[std::path::PathBuf]) -> Result<(), String>>>,
 ) -> Services {
     let pictures_ctx = ctx.clone();
     let unsubscribe_ctx = ctx.clone();
@@ -1283,7 +1356,7 @@ fn services(
     #[cfg(target_os = "linux")]
     let goa_ctx = ctx.clone();
     let revoke_ctx = ctx.clone();
-    let (sync_ctx, sign_in_ctx, graph_ctx, mx_ctx, test_ctx) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone(), ctx);
+    let (sync_ctx, sign_in_ctx, graph_ctx, mx_ctx, linchange_ctx, test_ctx) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone(), ctx);
     let sync_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel = sync_cancel.clone();
     let idle_ctx = tasks_ctx.clone();
@@ -1310,6 +1383,8 @@ fn services(
         gnome_accounts: Some(Box::new(move || background(&goa_ctx, "gnome account discovery", gnome_accounts::discover))),
         file_dialog: Some(file_dialog),
         spelling: Some(spelling::host()),
+        // A message dragged out of the window goes to Explorer or a file manager as a real file.
+        drag_out,
         #[cfg(windows)]
         recent_attachments: Some(Box::new(|ctx| background(ctx, "recent attachments", recent_attachments::list))),
         // Mail arrives in pieces as the run goes (what was sent, then folder by folder), through a
@@ -1494,6 +1569,27 @@ fn services(
         lookup_autodiscover: Some(Box::new(move |domain| {
             background(&autodiscover_ctx, "autodiscover records", move || mailcraft_net::autodiscover_hosts(&domain).map_err(|e| e.to_string()))
         })),
+        // A Linchange account signs in on its own server's page in the browser and receives an
+        // application password named for this computer. The account password is never asked for
+        // here, and a second factor is handled by that page.
+        linchange_sign_in: Some(Box::new(move |request: mailcraft_ui_egui::LinchangeSignInRequest| {
+            background(&linchange_ctx, "linchange sign-in", move || {
+                let grant = mailcraft_net::start_linchange_app_token(&request.server, &request.description).map_err(|e| e.to_string())?;
+                if !open_in_browser(&grant.verification_url) {
+                    request.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Err(mailcraft_ui_egui::approval::NO_BROWSER.to_string());
+                }
+                let password = mailcraft_net::finish_linchange_app_token(&request.server, &grant, &request.cancel).map_err(|e| e.to_string())?;
+                // Its calendars and address books are on the same server: found from its own name,
+                // with the application password the approval just made, so the account is added
+                // with them and they work at once. A server that names none leaves the account
+                // with its mail only, as before.
+                let host = host_of(&request.server);
+                let found = mailcraft_net::dav_find::find_linchange_homes(&request.email, &host, &password);
+                let (calendar_homes, contact_homes) = found.map(|f| (f.calendar_homes, f.contact_homes)).unwrap_or_default();
+                Ok(mailcraft_ui_egui::LinchangeApproval { password, calendar_homes, contact_homes })
+            })
+        })),
         test_account: Some(Box::new(move |account, secret, outgoing| {
             // The window says why in its own language (#872).
             background(&test_ctx, "account check", move || {
@@ -1509,7 +1605,7 @@ fn services(
         // window shows its progress and cancels it.
         import_tree: Some(Box::new(move |job: mailcraft_ui_egui::import_tree::TreeJob| {
             background(&tree_ctx, "folder import", move || {
-                mailcraft_engine::import_tree::load_path(&job.path, None, job.count_only, &job.progress).map_err(|e| e.to_string())
+                mailcraft_engine::import_tree::load_path_with(&job.path, None, job.count_only, &job.progress, &job.limits).map_err(|e| e.to_string())
             })
         })),
         // A .pst file's mail, read off the window's thread a batch at a time (#815): a small
@@ -1559,17 +1655,26 @@ fn services(
                 outcome: mailcraft_net::subscription::look(&job.address, &job.etag, &job.last_modified),
             })
         })),
-        // An account's calendars from its CalDAV server (#209, behind `MAILCRAFT_DAV=1`): the host
+        // An account's calendars from its CalDAV server (#209): the host
         // sends a password only in answer to that origin's own challenge, over TLS, to the one
         // certificate the owner trusted when there is one. Nothing here is logged but counts.
         dav: Some(Box::new(move |job: mailcraft_ui_egui::DavJob| {
             background(&dav_ctx, "calendar server", move || {
                 let passwords = job.passwords;
+                // (The contacts made, changed or deleted here first, as a Send/Receive does: the
+                // read then brings the server's copies, with whatever it made of them.)
+                let uploaded = job.contacts.as_ref().map(|changes| mailcraft_net::dav_contacts::push(&job.account, changes, &passwords));
                 let (download, certificate) = mailcraft_net::dav::look(&job.ask, &|origin: &str| passwords.get(origin).cloned());
                 if certificate.is_some() {
                     log::warn!("a calendar server's certificate isn't one the system or the owner trusts");
                 }
-                mailcraft_ui_egui::DavDone { download }
+                let contacts = job
+                    .account
+                    .dav
+                    .as_ref()
+                    .filter(|d| !d.contact_homes.is_empty())
+                    .map(|_| mailcraft_net::dav_contacts::read(&job.account, &passwords));
+                mailcraft_ui_egui::DavDone { download, contacts, uploaded }
             })
         })),
         // Find in File › Info › Calendars and Contacts: the search, on the owner's click, asking
@@ -1988,6 +2093,11 @@ fn main() -> eframe::Result {
             let ctx = cc.egui_ctx.clone();
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             let wayland_display = clipboard::wayland_display(cc);
+            // Wayland's drag-out works on the window's own connection: attached here, where the
+            // window is, and handed to the services (X11's XDND goes through `mailcraft-drag-out`;
+            // Windows has the shell's own drag, in the app's `drag_out`).
+            #[cfg(target_os = "linux")]
+            let wayland_dnd = cc.winit_window().and_then(|window| mailcraft_drag_out::wayland::Drag::attach(window.as_ref()));
             let (first_prefs, host_updates) = (prefs.clone(), updates.clone());
             let build: mailcraft_ui_egui::opening::Build = Box::new(move |arrival| {
                 let (mailbox, path, unavailable, unchecked, damaged) =
@@ -2001,11 +2111,15 @@ fn main() -> eframe::Result {
                 session.index_words = true;
                 // A draft that is to be Encrypted is kept Encrypted to the owner's own key (#30).
                 session.sealer = Some(std::sync::Arc::new(encrypting::DraftSealer::new()));
-                // Calendar and contacts servers (#209) ship switched off: `MAILCRAFT_DAV=1` turns
-                // them on, until they are ready.
-                session.dav_enabled = std::env::var("MAILCRAFT_DAV").is_ok_and(|v| v == "1");
+
+                // Calendar and contacts servers (#209) are always on: calendars are read and
+                // changed both ways, and address books too. There is no switch to turn them off.
+                session.dav_enabled = true;
                 // A run that keeps its mailbox and its settings keeps downloaded pictures too.
                 let kept_pictures = if kept && !sample && prefs_enabled() { keep_pictures() } else { None };
+                #[cfg(target_os = "linux")]
+                let mut services = services(file_dialog, ctx.clone(), kept_pictures, host_updates.as_ref(), wayland_dnd);
+                #[cfg(not(target_os = "linux"))]
                 let mut services = services(file_dialog, ctx.clone(), kept_pictures, host_updates.as_ref());
                 services.window_identity =
                     Some(mailcraft_ui_egui::windows::WindowIdentity { icon: app_icon().map(std::sync::Arc::new), app_id: Some(APP_ID.into()) });

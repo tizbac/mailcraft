@@ -1696,7 +1696,7 @@ fn hit_kind(command: &str) -> &'static str {
         "mail.reply" => "windowReply",
         "mail.replyAll" => "windowReplyAll",
         "mail.forward" => "windowForward",
-        "mail.archive" => "windowArchive",
+        "file.print" => "windowPrint",
         _ => "windowDelete",
     }
 }

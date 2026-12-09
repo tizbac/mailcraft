@@ -332,6 +332,10 @@ bench = false
 [[bin]]
 name = "zimbra"
 path = "fuzz_targets/zimbra.rs"
+
+[[bin]]
+name = "msg"
+path = "fuzz_targets/msg.rs"
 test = false
 doc = false
 bench = false
