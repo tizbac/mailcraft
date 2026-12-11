@@ -151,7 +151,7 @@ impl std::fmt::Display for MsgError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MsgError::Io(e) => write!(f, "the .msg file couldn't be written or read: {e}"),
-            MsgError::TooLarge => f.write_str("the .msg file is larger than MailCraft reads"),
+            MsgError::TooLarge => f.write_str("the .msg file is larger than UltraGPWare reads"),
             MsgError::NotMessage => f.write_str("the file is not an Outlook message"),
             MsgError::NotMail(class) => write!(f, "the file holds a {class}, not a mail message"),
         }

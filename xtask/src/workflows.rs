@@ -88,7 +88,7 @@ const BUILT: &[&str] = &[
     "mailcraft-cli",
     "mailcraft.exe",
     "/release/mailcraft",
-    "MacOS/MailCraft",
+    "MacOS/UltraGPWare",
     "xvfb-run",
     "actions/cache",
 ];

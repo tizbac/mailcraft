@@ -206,7 +206,8 @@ mod freedesktop {
             // The default action is a click on the notification itself.
             let offered: Vec<&str> = if actions { vec!["default", "Open"] } else { Vec::new() };
             let hints: HashMap<&str, Value<'_>> = hints(alert.kind).into_iter().map(|(name, value)| (name, Value::from(value))).collect();
-            let sent: zbus::Result<u32> = proxy.call("Notify", &("MailCraft", 0u32, "", alert.title.as_str(), body.as_str(), offered, hints, -1i32));
+            let sent: zbus::Result<u32> =
+                proxy.call("Notify", &("UltraGPWare", 0u32, "", alert.title.as_str(), body.as_str(), offered, hints, -1i32));
             match sent {
                 Ok(id) => {
                     if let Ok(mut shown) = shown.lock() {
@@ -314,7 +315,7 @@ mod toasts {
 
     /// What the `.msi`'s Start menu shortcut tells Windows the program is (its
     /// `System.AppUserModel.ID`, `packaging/windows/mailcraft.wxs`).
-    pub const APP_ID: &str = "MailCraft.MailCraft";
+    pub const APP_ID: &str = "UltraGPWare.UltraGPWare";
     /// How many toasts are kept, so that a click on one is still heard.
     const KEPT: usize = 50;
 

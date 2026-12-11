@@ -20,13 +20,13 @@ fn an_approval_is_started_and_read() {
         )
     });
     *origin.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = server.url("/").trim_end_matches('/').to_string();
-    let grant = start(&server.url("/"), "MailCraft on a laptop").unwrap();
+    let grant = start(&server.url("/"), "UltraGPWare on a laptop").unwrap();
     assert_eq!(grant.device_code, "device-secret");
     assert_eq!(grant.user_code, "ABCD-EFGH");
     assert!(grant.verification_url.ends_with("/app-auth?code=ABCD-EFGH"));
     let request = server.request(0);
     assert!(request.starts_with("POST /api/v1/auth/app-token HTTP/1.1\r\n"), "{request}");
-    assert!(request.contains("MailCraft on a laptop"));
+    assert!(request.contains("UltraGPWare on a laptop"));
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn an_approval_page_on_another_server_is_refused() {
         "200 OK",
         r#"{"device_code":"device-secret","user_code":"ABCD-EFGH","verification_url":"https://elsewhere.example/app-auth","expires_in":600,"interval":5}"#,
     ));
-    assert!(matches!(start(&server.url("/"), "MailCraft on a laptop"), Err(NetError::Proto(_))));
+    assert!(matches!(start(&server.url("/"), "UltraGPWare on a laptop"), Err(NetError::Proto(_))));
 }
 
 #[test]

@@ -96,7 +96,7 @@ pub async fn sync_directory<E: HttpExchange>(
             }
             Asked::Bad => out.errors.push("The server's answer for the calendar, contacts or to-dos couldn't be used".to_owned()),
             Asked::TooLarge => {
-                out.errors.push("The server's answer for the calendar, contacts or to-dos was larger than MailCraft reads".to_owned());
+                out.errors.push("The server's answer for the calendar, contacts or to-dos was larger than UltraGPWare reads".to_owned());
             }
         }
     }

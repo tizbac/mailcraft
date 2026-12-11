@@ -146,7 +146,7 @@ fn classify_403(body: &[u8]) -> NetError {
         && let Some(error) = value.get("error")
     {
         if structured_reasons(error).any(|r| r.eq_ignore_ascii_case("accessNotConfigured") || r.eq_ignore_ascii_case("SERVICE_DISABLED")) {
-            return NetError::Forbidden("Gmail's API isn't switched on for MailCraft's sign-in".into());
+            return NetError::Forbidden("Gmail's API isn't switched on for UltraGPWare's sign-in".into());
         }
         if structured_reasons(error)
             .any(|r| r.eq_ignore_ascii_case("insufficientPermissions") || r.eq_ignore_ascii_case("ACCESS_TOKEN_SCOPE_INSUFFICIENT"))

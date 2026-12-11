@@ -1,0 +1,1 @@
+- The program is now named UltraGPWare — a fork by Tiziano Bacocco and E.T.I. Srl (Terni), based on MailCraft — as TRADEMARKS.md asks of a changed version: the window, the dialogs, About and the messages say so, and About credits the fork.

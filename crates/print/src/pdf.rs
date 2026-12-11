@@ -198,7 +198,7 @@ pub(crate) fn write(pages: &[Page], faces: &mut FaceSet, pictures: &Pictures, op
     if !options.title.is_empty() {
         doc_info.title(TextStr(&options.title));
     }
-    doc_info.producer(TextStr("MailCraft"));
+    doc_info.producer(TextStr("UltraGPWare"));
     doc_info.finish();
 
     for (n, used) in faces.used.iter().enumerate() {
@@ -207,7 +207,7 @@ pub(crate) fn write(pages: &[Page], faces: &mut FaceSet, pictures: &Pictures, op
         let descriptor = ids.next();
         let file = ids.next();
         let cmap = ids.next();
-        let base = format!("{}MailCraftFont{n}", tag(n));
+        let base = format!("{}UltraGPWareFont{n}", tag(n));
         let scale = 1000.0 / used.units_per_em.max(1.0);
         // A face that can't be cut down to its glyphs is an error, never an empty font file in
         // a PDF whose text doesn't show (#2431).
@@ -254,7 +254,7 @@ pub(crate) fn write(pages: &[Page], faces: &mut FaceSet, pictures: &Pictures, op
         }
         stream.finish();
 
-        let mut unicode = UnicodeCmap::new(Name(b"MailCraft-UCS"), system);
+        let mut unicode = UnicodeCmap::new(Name(b"UltraGPWare"), system);
         let mut mapped: Vec<(&u16, &String)> = used.text.iter().collect();
         mapped.sort_by_key(|(g, _)| **g);
         for (g, text) in mapped {

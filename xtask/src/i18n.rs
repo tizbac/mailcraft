@@ -929,7 +929,7 @@ fn dates(toks: &[Tok], file: &str, texts: &mut Texts) {
 
 // ---- The template and the catalogues. ----
 
-const HEADER: &str = "Project-Id-Version: MailCraft\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n";
+const HEADER: &str = "Project-Id-Version: UltraGPWare\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nPlural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n";
 
 /// The entry of a text found under `key` ([`Texts`]).
 fn entry_of(key: &str, f: &Found, forms: usize) -> Entry {
@@ -950,7 +950,7 @@ fn entry_of(key: &str, f: &Found, forms: usize) -> Entry {
 
 fn template(found: &Texts) -> String {
     let mut out = String::from(
-        "# The English text of MailCraft's interface, gathered by `cargo xtask i18n` (never edit it by\n# hand). A language's catalogue is `<code>.po` beside it, kept up to date by the same command.\n",
+        "# The English text of UltraGPWare's interface, gathered by `cargo xtask i18n` (never edit it by\n# hand). A language's catalogue is `<code>.po` beside it, kept up to date by the same command.\n",
     );
     let mut entries = vec![Entry { strs: vec![HEADER.into()], ..Entry::default() }];
     entries.extend(found.iter().map(|(id, f)| entry_of(id, f, 2)));

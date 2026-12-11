@@ -1518,7 +1518,7 @@ fn a_folder_that_could_not_be_read_is_named_with_the_servers_code_or_why_it_gave
         answer["errors"],
         json!([
             "Inbox couldn't be read from the server (ErrorAccessDenied)",
-            "Sent Items: the server's answer was larger than MailCraft reads",
+            "Sent Items: the server's answer was larger than UltraGPWare reads",
             "Apollo: the server's answer wasn't the answer to the request",
         ])
     );
@@ -1559,7 +1559,7 @@ fn a_folder_that_could_not_be_read_says_which_way_the_answer_failed() {
     assert_eq!(
         answer["errors"],
         json!([
-            "Inbox: the server's answer wasn't a document MailCraft could read",
+            "Inbox: the server's answer wasn't a document UltraGPWare could read",
             "Archive: the server's answer wasn't the answer to the request",
             "Team: the server answered with HTTP status 502",
             "Projects: the server stopped answering",

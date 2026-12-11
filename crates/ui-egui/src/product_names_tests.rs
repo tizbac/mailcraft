@@ -72,7 +72,7 @@ const ALLOWED_PHRASES: &[(&str, &str)] = &[
     ("Out of Office", "the plain phrase for being away, a show-as state, not a product"),
     (
         "Outlook message (.msg)",
-        "File › Options and the opened-message window name which kind of message file it is: the one Outlook keeps, beside the Internet message MailCraft also writes",
+        "File › Options and the opened-message window name which kind of message file it is: the one Outlook keeps, beside the Internet message UltraGPWare also writes",
     ),
 ];
 

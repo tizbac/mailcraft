@@ -7,6 +7,11 @@ and published from [tizbac/mailcraft](https://github.com/tizbac/mailcraft). Upst
 fork adds the work below on top. **A rebase onto `upstream/main` must never drop any of it.** When a
 rebase is made, walk this list before pushing (the last section is the checklist).
 
+This fork is made by **Tiziano Bacocco** and **E.T.I. Srl (Terni)**. As [TRADEMARKS.md](../TRADEMARKS.md)
+asks of a changed version, the program is named **UltraGPWare**: every name the owner sees — the
+window, the dialogs, About, the messages — says so, and About credits the fork; the repository
+(`tizbac/mailcraft`), the crates and the source's own origin rows (SPDX, comments) keep their names.
+
 ## How the tree is kept
 
 - `main` is a linear history: upstream's commits, then this fork's (rebased, never merged in the

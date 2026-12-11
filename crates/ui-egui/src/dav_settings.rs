@@ -478,7 +478,7 @@ impl DavSettings {
                 Ok(answer) => match answer.get("id").and_then(serde_json::Value::as_u64) {
                     Some(id) => id,
                     None => {
-                        self.error = tl!("The account was made but MailCraft didn't say which.").to_string();
+                        self.error = tl!("The account was made but UltraGPWare didn't say which.").to_string();
                         return false;
                     }
                 },
@@ -517,7 +517,7 @@ impl DavSettings {
                 (calendar_homes.clone(), contact_homes.clone(), self.username.trim().to_string());
             after.dav = Some(server);
             if MailApp::dav_secret_key(&after, &origin).is_some_and(|key| app.dav_forget_pending(&key)) {
-                self.error = tl!("MailCraft is still removing the old password for this server. Try Save again in a moment.").to_string();
+                self.error = tl!("UltraGPWare is still removing the old password for this server. Try Save again in a moment.").to_string();
                 return false;
             }
         }
@@ -540,7 +540,7 @@ impl DavSettings {
             && !app.hold_dav_password(self.account, &origin, &self.password)
         {
             // (Kept, but the password couldn't be: the window stays, with it, for another Save.)
-            self.error = tl!("MailCraft is still removing the old password for this server. Try Save again in a moment.").to_string();
+            self.error = tl!("UltraGPWare is still removing the old password for this server. Try Save again in a moment.").to_string();
             return false;
         }
         app.dav.trouble.remove(&self.account);
@@ -565,11 +565,11 @@ pub(crate) fn status(app: &MailApp, a: &Account) -> Option<String> {
         Some(DavProblem::NeedsPassword) if !app.dav_origins_wanting_password(a.id).is_empty() => return None,
         Some(DavProblem::NeedsPassword | DavProblem::WrongPassword | DavProblem::UnsupportedSignIn) => tl!("The server wouldn't sign in."),
         Some(DavProblem::Certificate) => tl!("The server's certificate isn't trusted, so nothing was sent to it."),
-        Some(DavProblem::Unreachable | DavProblem::Busy) => tl!("The server couldn't be reached. MailCraft tries again later."),
+        Some(DavProblem::Unreachable | DavProblem::Busy) => tl!("The server couldn't be reached. UltraGPWare tries again later."),
         Some(DavProblem::Redirected | DavProblem::NotCalendarServer | DavProblem::Refused) => {
             tl!("The address doesn't lead to calendars or contacts. Check it in Change….")
         }
-        Some(DavProblem::ServerErrors) => tl!("The server answered some requests with errors. MailCraft asks again later."),
+        Some(DavProblem::ServerErrors) => tl!("The server answered some requests with errors. UltraGPWare asks again later."),
         Some(DavProblem::Full) => tl!("The mailbox holds as much from this server as it may."),
         Some(DavProblem::None | DavProblem::Limits) | None => {
             let n = server.collections.len();
@@ -674,9 +674,9 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
                 hint(ui, t, tl!("The contacts are on another server: File › Info asks for its password."));
             }
             let said = if remember {
-                tl!("Once the server has taken it, MailCraft keeps it in your system's credential store, as File › Options lets it.")
+                tl!("Once the server has taken it, UltraGPWare keeps it in your system's credential store, as File › Options lets it.")
             } else {
-                tl!("MailCraft keeps it in memory until you close the app. It is never written to disk.")
+                tl!("UltraGPWare keeps it in memory until you close the app. It is never written to disk.")
             };
             hint(ui, t, said);
         } else {
@@ -685,7 +685,9 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
                 hint(
                     ui,
                     t,
-                    tl!("MailCraft doesn't have the account's mail password yet: Send/Receive asks for it. Or tick the box above and type it here."),
+                    tl!(
+                        "UltraGPWare doesn't have the account's mail password yet: Send/Receive asks for it. Or tick the box above and type it here."
+                    ),
                 );
             }
         }
@@ -743,7 +745,7 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
                         ui,
                         t,
                         &crate::i18n::fmt(
-                            tl!("Save doesn't keep what was found on {hosts}: MailCraft didn't ask you about it. Type its address to use it."),
+                            tl!("Save doesn't keep what was found on {hosts}: UltraGPWare didn't ask you about it. Type its address to use it."),
                             &[("hosts", &hosts.join(", "))],
                         ),
                     );
@@ -862,7 +864,11 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
                 let choice = if keep_both { "keepBoth" } else { "ask" };
                 let _ = app.execute("file.options", json!({"davConflicts": choice}));
             }
-            hint(ui, t, tl!("Off: MailCraft asks which copy to keep. On: the server's is read, and what changed here is kept as a copy of its own."));
+            hint(
+                ui,
+                t,
+                tl!("Off: UltraGPWare asks which copy to keep. On: the server's is read, and what changed here is kept as a copy of its own."),
+            );
         }
         if !d.error.is_empty() {
             ui.label(egui::RichText::new(d.error.as_str()).color(t.red));
@@ -873,7 +879,7 @@ pub fn show(ctx: &egui::Context, d: &mut DavSettings, app: &mut MailApp, t: &Tok
                 .on_hover_text(tl!("Forget these addresses and what was read from them. The calendars and contacts on the servers stay as they are."))
                 .clicked();
         }
-        hint(ui, t, tl!("Saving sends nothing itself. MailCraft then reads the servers on its own."));
+        hint(ui, t, tl!("Saving sends nothing itself. UltraGPWare then reads the servers on its own."));
         let ready = !(d.calendars.trim().is_empty() && d.contacts.trim().is_empty()) && (!d.adding || !d.name.trim().is_empty());
         let (ok, cancel) = buttons(ui, tl!(if d.adding { "Add Account" } else { "Save" }), ready);
         submit = ok || (enter && ready);

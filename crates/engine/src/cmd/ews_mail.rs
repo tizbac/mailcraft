@@ -797,10 +797,10 @@ fn take_in(s: &mut Session, result: EwsMailResult) -> CmdResult {
         } else {
             match unread.why {
                 UnreadWhy::TooLarge => {
-                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer was larger than MailCraft reads"), &[("folder", &name)])
+                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer was larger than UltraGPWare reads"), &[("folder", &name)])
                 }
                 UnreadWhy::Malformed => {
-                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer wasn't a document MailCraft could read"), &[("folder", &name)])
+                    mailcraft_i18n::fmt(lang.t("{folder}: the server's answer wasn't a document UltraGPWare could read"), &[("folder", &name)])
                 }
                 UnreadWhy::Unexpected => {
                     mailcraft_i18n::fmt(lang.t("{folder}: the server's answer wasn't the answer to the request"), &[("folder", &name)])

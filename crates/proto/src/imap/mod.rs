@@ -861,7 +861,7 @@ impl<S: Read + Write> Imap<S> {
         if !self.offers("ID") {
             return Ok(());
         }
-        let id = "(\"name\" \"MailCraft\")";
+        let id = "(\"name\" \"UltraGPWare\")";
         let _ = self.exchange(Command::new("ID").arg(id), &mut ignore)?;
         Ok(())
     }
@@ -1606,7 +1606,7 @@ impl<S: Read + Write> Imap<S> {
             };
             let size = usize::try_from(claimed).ok().filter(|n| literal_bytes.saturating_add(*n) <= MAX_LITERAL).ok_or_else(|| {
                 ProtoError::Protocol(said!(
-                    "the server sent {claimed} bytes in one piece, more than the {mb} MB MailCraft accepts",
+                    "the server sent {claimed} bytes in one piece, more than the {mb} MB UltraGPWare accepts",
                     claimed,
                     mb = MAX_LITERAL >> 20
                 ))

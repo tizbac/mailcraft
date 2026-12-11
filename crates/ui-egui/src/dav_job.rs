@@ -251,7 +251,7 @@ impl MailApp {
         // The account's server is left alone for a while after trouble, or after refusing the
         // passwords it was given: an ask now is no reason to try again at once.
         if self.dav.trouble.get(&account).is_some_and(|(_, next)| now < *next) {
-            return Err(tl!("The server couldn't be reached. MailCraft tries again later.").to_string());
+            return Err(tl!("The server couldn't be reached. UltraGPWare tries again later.").to_string());
         }
         if let Some((refused, at)) = self.dav.refused.get(&account).copied() {
             let current = self.dav.mark(&self.dav_identity(account), &self.dav_passwords_of(account));
@@ -531,18 +531,18 @@ impl MailApp {
                     .map(|a| if a.name.trim().is_empty() { a.email.trim().to_string() } else { a.name.trim().to_string() })
                     .unwrap_or_default();
                 let said = match problem {
-                    DavProblem::WrongPassword | DavProblem::NeedsPassword | DavProblem::UnsupportedSignIn => {
-                        Some(tl!("The calendar server of {account} wouldn't sign in. MailCraft will try again later, or when the password changes."))
-                    }
+                    DavProblem::WrongPassword | DavProblem::NeedsPassword | DavProblem::UnsupportedSignIn => Some(tl!(
+                        "The calendar server of {account} wouldn't sign in. UltraGPWare will try again later, or when the password changes."
+                    )),
                     DavProblem::Certificate => {
                         Some(tl!("The calendar server of {account} has a certificate that isn't trusted, so nothing was sent to it."))
                     }
                     DavProblem::ServerErrors => Some(tl!(
-                        "The calendar server of {account} answered with errors, so some events may be out of date. MailCraft will try again later."
+                        "The calendar server of {account} answered with errors, so some events may be out of date. UltraGPWare will try again later."
                     )),
-                    DavProblem::Full => {
-                        Some(tl!("MailCraft holds as much from the calendar server of {account} as it can: some calendars or events were left out."))
-                    }
+                    DavProblem::Full => Some(tl!(
+                        "UltraGPWare holds as much from the calendar server of {account} as it can: some calendars or events were left out."
+                    )),
                     _ => None,
                 };
                 if let Some(said) = said {

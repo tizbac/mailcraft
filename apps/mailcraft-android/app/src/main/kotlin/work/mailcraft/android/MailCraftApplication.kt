@@ -27,7 +27,7 @@ import uniffi.mailcraft_mobile.Event
 import uniffi.mailcraft_mobile.SyncAnswer
 
 /** The tag of the device log's lines on how long Send/Receive took (`adb logcat -s MailCraftSync`). */
-private const val SYNC_LOG_TAG = "MailCraftSync"
+private const val SYNC_LOG_TAG = "UltraGPWareSync"
 
 /** How long a burst of changes waits before the phone's calendar and contacts are written. */
 private const val SYSTEM_SYNC_DELAY_MS = 2_000L

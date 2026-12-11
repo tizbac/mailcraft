@@ -161,7 +161,7 @@ pub(crate) fn account_detail(app: &MailApp, a: &mailcraft_model::Account) -> Str
         // Calendars and address books alone: no mail.
         AccountKind::Dav => tl!("Calendars and address books only: no mail").to_string(),
         // Kept as its file has it: this version neither sends nor receives with it.
-        AccountKind::Unknown => tl!("Added by a newer version of MailCraft: send and receive with it there").to_string(),
+        AccountKind::Unknown => tl!("Added by a newer version of UltraGPWare: send and receive with it there").to_string(),
         AccountKind::Imap => {
             let servers = format!(
                 "{} · {}",
@@ -200,7 +200,7 @@ pub(crate) fn zimbra_line(app: &MailApp, a: &mailcraft_model::Account) -> String
         crate::i18n::fmt(tl!("Zimbra {host} · not kept in step yet: this part is not built"), &[("host", host)])
     } else {
         crate::i18n::fmt(
-            tl!("Zimbra {host} · not kept in step: Zimbra accounts are switched off (start MailCraft with MAILCRAFT_ZIMBRA=1 to try them)"),
+            tl!("Zimbra {host} · not kept in step: Zimbra accounts are switched off (start UltraGPWare with MAILCRAFT_ZIMBRA=1 to try them)"),
             &[("host", host)],
         )
     }
@@ -272,11 +272,11 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
             // An account kept in step through Graph gets its mail that way too: without it, none.
             let link = if a.kind == AccountKind::Microsoft {
                 ui.link(tl!("Connect to Microsoft (mail, calendar and contacts)")).on_hover_text(tl!(
-                    "Sign in once more to let MailCraft read and change your mail, send, and show your calendar and contacts through Microsoft."
+                    "Sign in once more to let UltraGPWare read and change your mail, send, and show your calendar and contacts through Microsoft."
                 ))
             } else {
                 ui.link(tl!("Connect calendar and contacts")).on_hover_text(tl!(
-                    "Sign in once more to let MailCraft send through Microsoft and show your calendar and contacts. Mail works without it."
+                    "Sign in once more to let UltraGPWare send through Microsoft and show your calendar and contacts. Mail works without it."
                 ))
             };
             if link.clicked() {
@@ -476,7 +476,7 @@ fn info(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         "account",
         tl!("Add Account"),
         tl!(
-            "Type your e-mail address and MailCraft finds the rest: Microsoft 365, Outlook.com, Google and other providers, or a mailbox on this device only"
+            "Type your e-mail address and UltraGPWare finds the rest: Microsoft 365, Outlook.com, Google and other providers, or a mailbox on this device only"
         ),
         t,
     ) {
@@ -1038,14 +1038,14 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     {
         let mut on = app.ui.close_to_tray;
         let switch = ui.checkbox(&mut on, tl!("Close to system tray")).on_hover_text(tl!(
-            "Keep MailCraft running for mail and reminders when you close its window. Click its icon beside the clock to show it again, or choose Quit from the icon's menu. If no system tray is available, closing exits MailCraft."
+            "Keep UltraGPWare running for mail and reminders when you close its window. Click its icon beside the clock to show it again, or choose Quit from the icon's menu. If no system tray is available, closing exits UltraGPWare."
         ));
         app.hit.add("optionCloseToTray", 0, switch.rect);
         if switch.changed() {
             let _ = app.run("ui.closeToTray", json!({"value": on}));
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        ui.label(tl!("On Wayland, restart MailCraft after enabling this option. A reachable X11/XWayland server and a system tray are required."));
+        ui.label(tl!("On Wayland, restart UltraGPWare after enabling this option. A reachable X11/XWayland server and a system tray are required."));
     }
     // Mail, or what was open when MailCraft was closed (#1400).
     let pick = Choice {
@@ -1055,8 +1055,8 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         all: &crate::start_view::StartView::ALL,
         cur: app.ui.start_view,
     };
-    let hover = tl!("Mail, or the module that was open when MailCraft was closed: Mail, Calendar, People or Tasks.");
-    choice_row(app, ui, tl!("When MailCraft starts, show"), hover, pick, |s| (s.label(), s.code()));
+    let hover = tl!("Mail, or the module that was open when UltraGPWare was closed: Mail, Calendar, People or Tasks.");
+    choice_row(app, ui, tl!("When UltraGPWare starts, show"), hover, pick, |s| (s.label(), s.code()));
     row(ui, tl!("Clock"), |ui| {
         let (chosen, twelve) = (app.session.prefs.clock_chosen, app.session.prefs.twelve_hour);
         let now = (chosen == Some(true)).then_some(twelve);
@@ -1091,7 +1091,7 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     let pick =
         Choice { id: "opt_animations", hit: "optionAnimations", command: "ui.animations", all: &crate::motion::Motion::ALL, cur: app.ui.animations };
     let hover = tl!(
-        "Use system setting follows Animation effects in Windows' settings. Where MailCraft can't read the system's setting yet, animations play until you choose Never play."
+        "Use system setting follows Animation effects in Windows' settings. Where UltraGPWare can't read the system's setting yet, animations play until you choose Never play."
     );
     choice_row(app, ui, tl!("Animations"), hover, pick, |m| (m.label(), m.code()));
     // The ribbon's layout, which the ribbon's own Layout menu offers too (#2447).
@@ -1308,7 +1308,7 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     if ui
         .checkbox(&mut remember, tl!("Remember passwords and sign-ins on this computer"))
         .on_hover_text(tl!(
-            "Kept in the system's credential store, never in the mailbox or its settings. Without it you sign in again each time MailCraft starts."
+            "Kept in the system's credential store, never in the mailbox or its settings. Without it you sign in again each time UltraGPWare starts."
         ))
         .changed()
     {
@@ -1332,7 +1332,7 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     row(ui, tl!("Google Desktop application ID"), |ui| {
         let mut id = app.ui.google_client_id.clone();
         let hint = if app.services.google_client_id.is_empty() {
-            tl!("Waiting for MailCraft's Google registration")
+            tl!("Waiting for UltraGPWare's Google registration")
         } else {
             tl!("The one this build came with")
         };
@@ -1482,14 +1482,14 @@ fn options(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     });
     ui.label(
         egui::RichText::new(tl!(
-            "MailCraft reads a mail file whole into memory before it adds anything, and a folder import holds every message it reads until it is done. A limit near this computer's free memory can make MailCraft slow or stop it responding, so raise these only when there is memory to spare."
+            "UltraGPWare reads a mail file whole into memory before it adds anything, and a folder import holds every message it reads until it is done. A limit near this computer's free memory can make UltraGPWare slow or stop it responding, so raise these only when there is memory to spare."
         ))
         .color(t.text_dim),
     );
     let mut sent_copy = prefs.sent_copy;
     let copy = ui
         .checkbox(&mut sent_copy, tl!("Keep a copy of sent messages in Sent Items"))
-        .on_hover_text(tl!("A Microsoft Graph or JMAP account's server files its own copy; MailCraft can't turn that off yet."));
+        .on_hover_text(tl!("A Microsoft Graph or JMAP account's server files its own copy; UltraGPWare can't turn that off yet."));
     if copy.changed() {
         set(app, json!({"sentCopy": sent_copy}));
     }
@@ -1593,7 +1593,7 @@ pub(crate) fn contributors(ui: &mut Ui) {
 }
 
 fn about(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
-    heading(ui, tl!("About MailCraft"), t);
+    heading(ui, tl!("About UltraGPWare"), t);
     ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Version {version}"), &[("version", env!("CARGO_PKG_VERSION"))])).color(t.text_dim));
     ui.label(tl!(
         "Mail, calendar, people and tasks, written from scratch in Rust. It runs natively on macOS, Windows, Linux and BSD, and in the browser."

@@ -819,7 +819,7 @@ async fn store_run<E: HttpExchange>(mut run: Run<'_, E>, request: &EwsMailReques
             }
             Asked::TooLarge => {
                 out.incomplete = true;
-                out.line("The server's answer was larger than MailCraft reads");
+                out.line("The server's answer was larger than UltraGPWare reads");
             }
         }
     }
@@ -1096,7 +1096,7 @@ impl<E: HttpExchange> Run<'_, E> {
                                 UnreadWhy::Unexpected => "the server's answer wasn't the answer to the request".to_owned(),
                                 UnreadWhy::Status(status) => format!("the server answered with HTTP status {status}"),
                                 UnreadWhy::Lost => "the server's answer was lost".to_owned(),
-                                UnreadWhy::TooLarge => "the server's answer was larger than MailCraft reads".to_owned(),
+                                UnreadWhy::TooLarge => "the server's answer was larger than UltraGPWare reads".to_owned(),
                                 UnreadWhy::Code => "the server's answer couldn't be used".to_owned(),
                             }
                         );
@@ -1400,10 +1400,10 @@ pub(crate) async fn fetch_batch<E: HttpExchange>(
             // A message more of than this program reads: passed over, and the batch goes on. It is
             // asked for again when the owner opens it.
             Err(Asked::TooLarge) => {
-                log::info!("ews mail: a message is larger than MailCraft reads whole; it waits until it is opened");
+                log::info!("ews mail: a message is larger than UltraGPWare reads whole; it waits until it is opened");
                 out.failed.push(id.clone());
                 out.too_large.push(id.clone());
-                out.failures.push(FetchFailure { id: id.clone(), why: "it is larger than MailCraft reads whole".to_owned(), ..Default::default() });
+                out.failures.push(FetchFailure { id: id.clone(), why: "it is larger than UltraGPWare reads whole".to_owned(), ..Default::default() });
             }
             // Why it couldn't be had, in safe words: the server's short code, or which way its
             // answer failed. The answer itself goes with it when there is one.

@@ -1049,7 +1049,7 @@ fn run_rules_now_doesnt_delete_on_the_note_of_a_text_that_couldnt_be_read() {
     let left = s.mailbox.messages_in(inbox).count();
     assert!(
         s.mailbox.message(victim).is_some_and(|m| m.folder == inbox),
-        "deleted on MailCraft's note in place of its text: matched {matched:?} of {kept_outside} kept on disk, {left} of 24 left in the Inbox"
+        "deleted on UltraGPWare's note in place of its text: matched {matched:?} of {kept_outside} kept on disk, {left} of 24 left in the Inbox"
     );
 }
 

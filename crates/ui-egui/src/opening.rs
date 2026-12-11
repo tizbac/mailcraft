@@ -42,7 +42,7 @@ pub const STILL_OPENING: &str = "the mailbox is still opening";
 
 /// What opening (or saving to) a mailbox file that another MailCraft window has open is refused
 /// with (#517).
-pub const OPEN_ELSEWHERE: &str = "that mailbox is open in another MailCraft window; close it there first";
+pub const OPEN_ELSEWHERE: &str = "that mailbox is open in another UltraGPWare window; close it there first";
 
 /// How long opening may take before the opening screen shows (a quick open never shows it).
 pub const SHOW_AFTER_MS: f64 = 300.0;
@@ -466,12 +466,12 @@ fn problem(ui: &mut Ui, t: &Tokens, trouble: Option<&Trouble>, replaceable: bool
         Some(Trouble::Unreadable(why)) => (
             tl!("Your mailbox couldn't be opened"),
             tl!(why).to_string(),
-            tl!("MailCraft starts with an empty mailbox and leaves the file as it is."),
+            tl!("UltraGPWare starts with an empty mailbox and leaves the file as it is."),
         ),
         Some(Trouble::Stopped) | None => (
             tl!("Your mailbox couldn't be opened"),
-            tl!("MailCraft stopped reading it before it was done.").to_string(),
-            tl!("MailCraft starts with an empty mailbox and leaves the file as it is."),
+            tl!("UltraGPWare stopped reading it before it was done.").to_string(),
+            tl!("UltraGPWare starts with an empty mailbox and leaves the file as it is."),
         ),
         Some(Trouble::Damaged) => {
             (tl!("Part of your mailbox is damaged"), crate::damaged_mailbox_notice(), tl!("Everything else in it opens as usual."))
@@ -541,8 +541,8 @@ pub fn unkept_text(state: StoredState) -> Option<String> {
         StoredState::Held => Some(stored_held_text()),
         StoredState::Unreadable => Some(tl!("Not kept in this browser: the page couldn't read its storage, so nothing is written there. Reload the page to try again, and keep your work as a file with Open & Export.").to_string()),
         StoredState::Behind => Some(stored_overtaken_text()),
-        StoredState::Waiting => Some(tl!("Not kept in this browser yet: checking whether another MailCraft tab keeps the mailbox stored here. Nothing is saved until that is known; if it takes long, keep your work as a file with Open & Export.").to_string()),
-        StoredState::Elsewhere => Some(tl!("Not kept in this browser: another MailCraft tab keeps the mailbox stored here. Close that tab: this one then keeps it (or says if it changed meanwhile). Until then, keep your work as a file with Open & Export.").to_string()),
+        StoredState::Waiting => Some(tl!("Not kept in this browser yet: checking whether another UltraGPWare tab keeps the mailbox stored here. Nothing is saved until that is known; if it takes long, keep your work as a file with Open & Export.").to_string()),
+        StoredState::Elsewhere => Some(tl!("Not kept in this browser: another UltraGPWare tab keeps the mailbox stored here. Close that tab: this one then keeps it (or says if it changed meanwhile). Until then, keep your work as a file with Open & Export.").to_string()),
     }
 }
 
@@ -671,7 +671,7 @@ pub(crate) fn replaces_kept(app: &MailApp, id: &str, params: &Value) -> bool {
 pub(crate) fn replace_kept_question(app: &MailApp) -> crate::dialogs::Question {
     let text = match stored_state(app) {
         Some(StoredState::Elsewhere | StoredState::Waiting) => tl!(
-            "Another MailCraft tab keeps the mailbox stored in this browser, or that isn't known yet: the other mailbox isn't saved here. Once this tab may, only Replace the Stored Mailbox writes it over the stored one, for good."
+            "Another UltraGPWare tab keeps the mailbox stored in this browser, or that isn't known yet: the other mailbox isn't saved here. Once this tab may, only Replace the Stored Mailbox writes it over the stored one, for good."
         ),
         _ => tl!("The mailbox kept in this browser is replaced by the other one as soon as it is saved, for good."),
     };
@@ -856,7 +856,7 @@ pub fn stored_held_text() -> String {
 
 /// Why the browser's storage wasn't written: another tab saved there since (I2).
 pub fn stored_overtaken_text() -> String {
-    tl!("Not kept in this browser: the mailbox stored here isn't the one in this window (another MailCraft tab saved it, or another mailbox was opened here). Reload this page to see the stored one, keep this one as a file with Open & Export, or choose Replace the Stored Mailbox (File › Info).").to_string()
+    tl!("Not kept in this browser: the mailbox stored here isn't the one in this window (another UltraGPWare tab saved it, or another mailbox was opened here). Reload this page to see the stored one, keep this one as a file with Open & Export, or choose Replace the Stored Mailbox (File › Info).").to_string()
 }
 
 /// Why nothing was replaced (the browser shell's `keep.rs`).
@@ -866,10 +866,10 @@ pub fn replace_refused_text(state: StoredState) -> String {
             tl!("Nothing is replaced: this browser didn't let the page read its storage. Reload the page to try again.").to_string()
         }
         StoredState::Waiting => {
-            tl!("Nothing is replaced while the page checks whether another MailCraft tab keeps the mailbox stored here. Try again in a moment.")
+            tl!("Nothing is replaced while the page checks whether another UltraGPWare tab keeps the mailbox stored here. Try again in a moment.")
                 .to_string()
         }
-        _ => tl!("Nothing is replaced while another MailCraft tab keeps the mailbox stored here. Close that tab first.").to_string(),
+        _ => tl!("Nothing is replaced while another UltraGPWare tab keeps the mailbox stored here. Close that tab first.").to_string(),
     }
 }
 
@@ -1004,7 +1004,7 @@ pub(crate) fn poll_ahead(app: &mut MailApp, ctx: &egui::Context) {
             return;
         }
         Ok(read) => read,
-        Err(TryRecvError::Disconnected) => Err(tl!("MailCraft stopped reading it before it was done.").to_string()),
+        Err(TryRecvError::Disconnected) => Err(tl!("UltraGPWare stopped reading it before it was done.").to_string()),
     };
     let Some(ahead) = app.reading_ahead.take() else { return };
     match read {

@@ -82,8 +82,8 @@ impl AuthProblem {
     /// The line the run ends with. Names neither the server nor the user.
     pub(crate) fn words(self) -> &'static str {
         match self {
-            Self::NegotiateOnly => "The server only signs in with Kerberos (Negotiate), which MailCraft does not speak yet",
-            Self::NothingSupported => "The server offers no way of signing in that MailCraft speaks (NTLM or Basic)",
+            Self::NegotiateOnly => "The server only signs in with Kerberos (Negotiate), which UltraGPWare does not speak yet",
+            Self::NothingSupported => "The server offers no way of signing in that UltraGPWare speaks (NTLM or Basic)",
             Self::NtlmFailed => "The NTLM sign-in with the server could not be completed",
         }
     }
@@ -987,7 +987,7 @@ fn run_address_list(request: &EwsResolveRequest, password: &str, cancel: &Arc<At
             out.address_list_lasting = true;
         }
         Err(OabError::TooLarge) => {
-            out.error = Some(format!("{LINE}: it is larger than MailCraft downloads"));
+            out.error = Some(format!("{LINE}: it is larger than UltraGPWare downloads"));
             out.address_list_lasting = true;
         }
         Err(OabError::File(_)) => {
@@ -1125,7 +1125,7 @@ fn save_answer(answer: &BadAnswer, account: mailcraft_model::Id, email: &str) ->
 /// The file's text: what was asked, and the answer as it came.
 fn sync_error_text(answer: &BadAnswer, account: mailcraft_model::Id, email: &str) -> String {
     let mut text = String::new();
-    text.push_str("MailCraft: an Exchange server's answer could not be used\n");
+    text.push_str("UltraGPWare: an Exchange server's answer could not be used\n");
     text.push_str(&format!("Account: {} ({account})\n", email.trim()));
     text.push_str(&format!("Operation: {}\n", answer.operation.trim()));
     text.push_str(&format!("HTTP status: {}\n", answer.status));

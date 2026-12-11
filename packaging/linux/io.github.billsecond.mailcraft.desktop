@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=MailCraft
+Name=UltraGPWare
 GenericName=Mail Client
 Comment=Read and write mail, keep a calendar, contacts and tasks
 Exec=mailcraft %U

@@ -303,10 +303,10 @@ fn a_new_event_carries_its_mark_and_a_read_brings_it_back() {
     };
     assert_eq!(push(&server, op).result, EventResult::Done);
     let made = server.asked().into_iter().nth(1).unwrap();
-    assert!(made.contains(r#"PropertyName="MailCraftToken""#) && made.contains("<t:Value>mc-token-1</t:Value>"), "{made}");
+    assert!(made.contains(r#"PropertyName="UltraGPWareToken""#) && made.contains("<t:Value>mc-token-1</t:Value>"), "{made}");
     // And a read brings it back.
     let read = format!(
-        r#"<t:CalendarItem><t:ItemId Id="e-9" ChangeKey="ck-9"/><t:Start>2026-10-14T09:00:00Z</t:Start><t:End>2026-10-14T10:00:00Z</t:End><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId="{}" PropertyName="MailCraftToken" PropertyType="String"/><t:Value>mc-token-1</t:Value></t:ExtendedProperty></t:CalendarItem>"#,
+        r#"<t:CalendarItem><t:ItemId Id="e-9" ChangeKey="ck-9"/><t:Start>2026-10-14T09:00:00Z</t:Start><t:End>2026-10-14T10:00:00Z</t:End><t:ExtendedProperty><t:ExtendedFieldURI PropertySetId="{}" PropertyName="UltraGPWareToken" PropertyType="String"/><t:Value>mc-token-1</t:Value></t:ExtendedProperty></t:CalendarItem>"#,
         "6F1C3D2E-8A4B-4C5D-9E7F-1A2B3C4D5E6F"
     );
     let find = crate::directory::FindItems::new(crate::directory::Kind::Calendar, "f-1", 0, 10);
@@ -315,7 +315,7 @@ fn a_new_event_carries_its_mark_and_a_read_brings_it_back() {
     let crate::directory::Item::Event(event) = &page.items[0] else { panic!("an event") };
     assert_eq!(event.token, "mc-token-1");
     // Asked for when items are read whole, not in a list.
-    assert!(crate::directory::GetCalendarItems::new(&["e-9".to_owned()]).element().write().contains("MailCraftToken"));
+    assert!(crate::directory::GetCalendarItems::new(&["e-9".to_owned()]).element().write().contains("UltraGPWareToken"));
 }
 
 /// A calendar is read as a list of what is in it, then each item whole, a batch to a request: an

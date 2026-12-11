@@ -204,7 +204,7 @@ impl Senders {
                     Err(why) => self.refused = Some(why),
                 }
             }
-            let tip = tl!("Each ticked sender's newest message says how: MailCraft asks first.");
+            let tip = tl!("Each ticked sender's newest message says how: UltraGPWare asks first.");
             // One unsubscribe at a time: the button waits for the requests on their way.
             let can = !unsubscribe.is_empty() && pending == 0;
             if primary_button(ui, tl!("Unsubscribe"), can).on_hover_text(tip).clicked() && can {

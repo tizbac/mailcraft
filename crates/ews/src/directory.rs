@@ -806,7 +806,7 @@ fn days_of_week(text: &str) -> Vec<Weekday> {
 /// MailCraft's own, so that an event whose making was not answered is found again rather than
 /// made twice ([`FindItems::marked`]).
 const TOKEN_SET: &str = "6f1c3d2e-8a4b-4c5d-9e7f-1a2b3c4d5e6f";
-const TOKEN_NAME: &str = "MailCraftToken";
+const TOKEN_NAME: &str = "UltraGPWareToken";
 
 /// A contact as a server has it.
 fn read_contact(node: &Node) -> Option<RemoteContact> {

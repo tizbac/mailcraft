@@ -451,7 +451,7 @@ internal class AccountsController(
                 email = email,
                 displayName = add.displayName.trim(),
                 server = server,
-                description = texts.t("MailCraft on this phone"),
+                description = texts.t("UltraGPWare on this phone"),
             )
             when (result) {
                 is LinchangeResult.SignedIn -> {
@@ -461,7 +461,7 @@ internal class AccountsController(
                 }
                 LinchangeResult.Cancelled -> failedLinchange(texts.t("The Linchange approval was called off."))
                 LinchangeResult.TimedOut -> failedLinchange(texts.t("The Linchange approval wasn't finished in time. You can try again."))
-                LinchangeResult.NoBrowser -> failedLinchange(texts.t("MailCraft couldn't open a browser for Linchange's page."))
+                LinchangeResult.NoBrowser -> failedLinchange(texts.t("UltraGPWare couldn't open a browser for Linchange's page."))
                 is LinchangeResult.Failed -> failedLinchange(result.reason.ifBlank { texts.t("The Linchange approval didn't finish. You can try again.") })
             }
         }

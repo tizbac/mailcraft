@@ -363,7 +363,7 @@ pub(crate) fn unfetched_said(app: &MailApp, m: &Message) -> String {
         if limit == mailcraft_model::MAX_WHOLE_MESSAGE {
             // The account asks for everything, and this is past the end any account has.
             return crate::i18n::fmt(
-                tl!("This message is {size} on the server, more than MailCraft downloads whole ({limit}). Open it to read it on the server."),
+                tl!("This message is {size} on the server, more than UltraGPWare downloads whole ({limit}). Open it to read it on the server."),
                 &[("size", &megabytes(size)), ("limit", &megabytes(limit))],
             );
         }

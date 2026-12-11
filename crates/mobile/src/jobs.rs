@@ -110,7 +110,7 @@ fn dav_said(problem: DavProblem) -> Option<&'static str> {
         }
         DavProblem::Certificate => Some(words("A calendar server's certificate isn't trusted, so nothing was sent to it.")),
         DavProblem::ServerErrors => Some(words("A calendar server answered with errors, so some events may be out of date.")),
-        DavProblem::Full => Some(words("MailCraft holds as much from a calendar server as it can: some calendars or events were left out.")),
+        DavProblem::Full => Some(words("UltraGPWare holds as much from a calendar server as it can: some calendars or events were left out.")),
         _ => None,
     }
 }

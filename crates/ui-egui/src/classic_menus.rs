@@ -145,7 +145,7 @@ pub(crate) fn bar_for(app: &MailApp, tabs: &[&'static str]) -> Vec<MenuBar> {
         Entry::Run { label: tl_later!("Info"), command: "ui.backstage", params: json!({"value": true, "page": "info"}) },
         Entry::Run { label: tl_later!("Options"), command: "ui.backstage", params: json!({"value": true, "page": "options"}) },
         Entry::Run { label: tl_later!("Signatures…"), command: "ui.backstage", params: json!({"value": true, "page": "signatures"}) },
-        Entry::Run { label: tl_later!("About MailCraft"), command: "ui.backstage", params: json!({"value": true, "page": "about"}) },
+        Entry::Run { label: tl_later!("About UltraGPWare"), command: "ui.backstage", params: json!({"value": true, "page": "about"}) },
     ]);
     menus.retain(|m| !m.entries.is_empty());
     menus

@@ -38,7 +38,7 @@ pub const RELEASE_KEYS: [&str; 2] = ["Mu5RF5oJpFhDGfa5wpgznC39tDC8vbUbyNkiAMdluP
 /// The project's own releases are not asked for: a build of this fork updates from this fork.
 pub const REPOSITORY: &str = mailcraft_model::update::UPDATE_REPOSITORY;
 /// What [`latest_at`] says when GitHub has no such repository or no release of it.
-const NO_RELEASE: &str = "GitHub has no release of MailCraft";
+const NO_RELEASE: &str = "GitHub has no release of UltraGPWare";
 /// GitHub's API.
 const API: &str = "https://api.github.com";
 /// How long connecting may take, and so may the answer: ten seconds together at most.
@@ -225,7 +225,7 @@ mod tests {
     fn release_of(tag: &str) -> Value {
         serde_json::json!({
             "tag_name": tag,
-            "name": format!("MailCraft {tag}"),
+            "name": format!("UltraGPWare {tag}"),
             "prerelease": false,
             "draft": false,
             "html_url": format!("https://github.com/UCS-Care-Group/mailcraft/releases/tag/{tag}"),
@@ -263,7 +263,7 @@ mod tests {
         // Exactly these headers, and no body.
         let headers: Vec<&str> = lines.take_while(|l| !l.is_empty()).collect();
         let host = format!("Host: 127.0.0.1:{}", server.port);
-        assert_eq!(headers, [host.as_str(), "User-Agent: MailCraft", "Accept: application/vnd.github+json", "Connection: close"]);
+        assert_eq!(headers, [host.as_str(), "User-Agent: UltraGPWare", "Accept: application/vnd.github+json", "Connection: close"]);
         assert!(sent.ends_with("\r\n\r\n"), "{sent:?}");
         // No version of this program, no query, nothing of an account.
         let version = env!("CARGO_PKG_VERSION");
@@ -308,7 +308,7 @@ mod tests {
         }
         // What isn't a 200 is no release either, and a redirect is not followed.
         for (status, why) in [
-            ("404 Not Found", "GitHub has no release of MailCraft"),
+            ("404 Not Found", "GitHub has no release of UltraGPWare"),
             ("403 Forbidden", "GitHub asked to be asked later"),
             ("500 Oops", "GitHub answered 500"),
         ] {

@@ -154,7 +154,7 @@ pub fn locked(mailbox: &Mailbox, c: &Contact) -> Option<mailcraft_i18n::Text> {
                 let account = super::remote::keeper(mailbox, &c.origin)?;
                 let who = super::remote::who(account);
                 return Some(said!(
-                    "\"{name}\" is kept by the server of {who}, but isn't in a contacts folder or address book MailCraft can write, so it can't be merged here.",
+                    "\"{name}\" is kept by the server of {who}, but isn't in a contacts folder or address book UltraGPWare can write, so it can't be merged here.",
                     name,
                     who
                 ));

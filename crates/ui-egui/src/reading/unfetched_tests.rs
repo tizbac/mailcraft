@@ -60,7 +60,7 @@ fn a_message_past_what_any_account_downloads_says_so() {
     // ceiling is rather than telling the owner to raise a setting that is already at its top.
     let app = one_message(300 << 20, DownloadInFull::Everything);
     let said = said(&app);
-    assert!(said.starts_with("This message is 300 MB on the server, more than MailCraft downloads whole (200 MB)"), "{said}");
+    assert!(said.starts_with("This message is 300 MB on the server, more than UltraGPWare downloads whole (200 MB)"), "{said}");
     assert!(said.contains("Open it to read it on the server"), "{said}");
 }
 

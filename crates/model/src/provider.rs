@@ -26,7 +26,7 @@ pub struct Preset {
 
 const APP_PASSWORD: &str = "This provider wants an app password (made in the account's security settings), not the everyday one.";
 const MICROSOFT: &str = "Microsoft accounts sign in on Microsoft's own page; no password is typed here.";
-const LINCHANGE: &str = "MailCraft found a Linchange server: mail uses IMAP and SMTP, and the calendar and address books use CalDAV and CardDAV.";
+const LINCHANGE: &str = "UltraGPWare found a Linchange server: mail uses IMAP and SMTP, and the calendar and address books use CalDAV and CardDAV.";
 
 fn server(host: &str, port: u16, security: Security) -> Server {
     Server { host: host.to_string(), port, security }
@@ -71,7 +71,7 @@ pub fn google(consumer: bool) -> Preset {
         oauth: Some(OAuthProvider::Google),
         incoming: server("imap.gmail.com", 993, Security::Tls),
         outgoing: server("smtp.gmail.com", 465, Security::Tls),
-        note: "Google sign-in opens the provider's page; MailCraft does not ask for your Google password.",
+        note: "Google sign-in opens the provider's page; UltraGPWare does not ask for your Google password.",
     }
 }
 
