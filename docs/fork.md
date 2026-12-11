@@ -3,14 +3,14 @@
 > **Last reviewed:** 2026-12-08 · **Last updated:** 2026-12-08 · **Change:** minor
 
 MailCraft here is built from [UCS-Care-Group/mailcraft](https://github.com/UCS-Care-Group/mailcraft)
-and published from [tizbac/mailcraft](https://github.com/tizbac/mailcraft). Upstream is the base; this
+and published from [E-T-I-Srl-Terni/mailcraft](https://github.com/E-T-I-Srl-Terni/mailcraft). Upstream is the base; this
 fork adds the work below on top. **A rebase onto `upstream/main` must never drop any of it.** When a
 rebase is made, walk this list before pushing (the last section is the checklist).
 
 This fork is made by **Tiziano Bacocco** and **E.T.I. Srl (Terni)**. As [TRADEMARKS.md](../TRADEMARKS.md)
 asks of a changed version, the program is named **UltraGPWare**: every name the owner sees — the
 window, the dialogs, About, the messages — says so, and About credits the fork; the repository
-(`tizbac/mailcraft`), the crates and the source's own origin rows (SPDX, comments) keep their names.
+(`E-T-I-Srl-Terni/mailcraft`, moved there on 2026-12-11), the crates and the source's own origin rows (SPDX, comments) keep their names.
 
 ## How the tree is kept
 

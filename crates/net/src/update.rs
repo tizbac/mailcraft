@@ -565,12 +565,12 @@ mod tests {
         assert_eq!(config(latest_at(&server.url(""), "https://example.org/a/b", false)), "this build names no repository on GitHub");
         assert_eq!(server.asked(), 0);
         // The build's own is one, and it is this fork's, whose releases the update check reads.
-        assert_eq!(owner_and_repo(REPOSITORY), Some(("tizbac", "mailcraft")));
+        assert_eq!(owner_and_repo(REPOSITORY), Some(("E-T-I-Srl-Terni", "mailcraft")));
     }
 
     #[test]
     fn updates_come_from_this_forks_releases() {
-        assert_eq!(REPOSITORY, "https://github.com/tizbac/mailcraft");
+        assert_eq!(REPOSITORY, "https://github.com/E-T-I-Srl-Terni/mailcraft");
     }
 
     proptest! {
